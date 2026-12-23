@@ -47,12 +47,13 @@ Rewraithed/
 
 ## The viewer
 
-1. Put the mouse over the 3D view, press **N** and click the **Maps** tab.
-2. Pick a version of the game, open an area and click a room. For example **Retail**, **Morlock**, `mrlock2`.
+1. With the mouse over the 3D view, press **N** and click **Maps**.
+2. Pick a version of the game at the top.
+3. Open an area, for example **Morlock (mrlock)**, and click a room. It opens straight away.
    * The search box finds rooms by name or area: `mrlock`, `Morlock`, `city9`.
    * **Next to** has the rooms behind the doorways, so you can walk through the game room by room.
    * The level editor's unit box gets the same room, if the editor is on the same version.
-3. Look around, in the **Viewer** tab. Blue shapes are doorways. Red marks are objects.
+4. Look around, in the **Viewer** tab. Blue shapes are doorways. Red marks are objects.
    * **Material / Spectral** switches the realm.
    * **Load Neighbours** adds the nearest rooms.
    * The bar above the 3D view switches the version. **Page Up** and **Page Down** do the same.
