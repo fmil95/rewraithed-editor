@@ -23,17 +23,51 @@ To use your own Blender instead, set it up as below.
 
 ## The viewer
 
-The **Viewer** tab, next to **Rewraithed** in the sidebar (**N** shows the sidebar), is for
-looking around. It never writes a file.
+For looking at rooms in every version of the game that you have. It never writes a file.
 
-1. Pick a version and a room, for example **Retail** and `city9`, and press **Open**.
+### Set it up in your own Blender (once)
+
+Rewraithed Editor has the viewer already: skip this part.
+
+1. On this repository's page, press **Code > Download ZIP** and unzip it. The folder that has
+   `blender`, `leveldump` and `viewer` in it is the **editor folder**.
+2. In Blender: *Edit > Preferences > Add-ons*, the arrow at the top right, **Install from Disk...**.
+   Pick `blender/rewraithed_viewer.py` from that folder, and tick the add-on.
+3. Click the arrow next to its name and set two folders:
+
+   | setting | what to pick | example |
+   |---|---|---|
+   | **Game folder** | the folder that you play Rewraithed from | `C:\Games\Rewraithed` |
+   | **Editor folder** | the folder from step 1 | `C:\Games\rewraithed-editor` |
+
+   Leave **Remaster folder** empty: it is found in Steam.
+
+You never pick a disc. The viewer finds them all in the game folder:
+
+```
+Rewraithed/          the game folder
+  disc/              the Retail disc image (.bin, .img or .iso)
+  proto/
+    february/        a prototype's disc image, each in its own folder. Any folder name works
+    april/
+    july/
+  lost/              the Lost Levels, after the launcher's Load Lost Levels
+  mods/              your own edited rooms
+```
+
+What you don't have is not in the list of versions.
+
+### Use it
+
+1. With the mouse over the 3D view, press **N** and click the **Viewer** tab.
+2. Pick a version and a room, for example **Retail** and `city9`, and press **Open**.
    Blue shapes are doorways, red marks are objects.
-2. **Material / Spectral** switches the realm.
-3. **Load Neighbours** joins the nearest rooms to it, as many as the number next to it says.
-4. The bar above the 3D view has the room's other versions: click **Feb 99**, or press
+3. **Material / Spectral** switches the realm.
+4. **Load Neighbours** joins the nearest rooms to it, as many as the number next to it says.
+5. The bar above the 3D view has the room's other versions: click **Feb 99**, or press
    **Page Up** and **Page Down**. A grey one lacks the room, and `=` has the same files as
    the one before it.
-5. **Compare**, in the same bar, shows what changed. For example, open `mrlock2` and set
+6. **Compare**, in the same bar, shows what changed. For example, open `mrlock2` and set
    **From** to **Apr 99** and **To** to **Jul 99**:
    * **Overlay**: grey is the same, red is gone, green is new. Other textures or light don't count.
    * **Side by side**: two views that move together.
@@ -41,24 +75,24 @@ looking around. It never writes a file.
 
    The Viewer tab lists what was added, removed, moved or changed. Click a line to go there.
 
-It offers the versions that you have: [where it looks for them](../viewer/README.md).
+## Setting up the level editor (once)
 
-## Setting it up (once)
+Only for editing in your own Blender. Rewraithed Editor needs none of this.
 
-1. Blender 4.2 or newer (tested with 5.3).
-2. *Edit > Preferences > Add-ons*, the arrow menu at the top right, **Install from Disk...**,
-   and pick `editor/blender/rewraithed_editor.py`. Tick the add-on to turn it on.
-3. Open the add-on's settings (the arrow next to its name) and fill in:
-   * **Game folder**: the folder with `rewraithed.exe` (for example `build/Debug`).
-   * **Disc image**: the game's disc image. Leave it empty if the Retail one is in
-     `<game folder>/disc/` (or, without it, the July 14 prototype's in
-     `<game folder>/proto/1999-07-14/`, where the launcher's *Load Earlier Areas*
-     unpacks it): the editor plays the game of the disc it reads.
-   * **Editor tools**: the `editor/leveldump` folder of the repository.
-   It says **Ready** when everything is found.
+1. You need Blender 4.2 or newer (tested with 5.3), and the editor folder from
+   [the viewer's step 1](#set-it-up-in-your-own-blender-once).
+2. Install `blender/rewraithed_editor.py` the same way as the viewer, and tick it.
+3. Open its settings:
+
+   | setting | what to pick | example |
+   |---|---|---|
+   | **Game folder** | the folder with `rewraithed.exe` | `C:\Games\Rewraithed` |
+   | **Disc image** | leave it empty: it uses the disc in the game folder's `disc`. Without one there, it uses the July 14 prototype in `proto/1999-07-14`, where the launcher's *Load Earlier Areas* unpacks it. Set it only if your disc is somewhere else | `D:\Discs\Soul Reaver.bin` |
+   | **Editor tools** | the `leveldump` folder in the editor folder | `C:\Games\rewraithed-editor\leveldump` |
+
+   It says **Ready** when everything is found. It looks for the Windows `rewraithed.exe`, so a
+   game folder with only the Linux version is not enough. The viewer does not need the game's program.
 4. In the 3D view, press **N** and pick the **Rewraithed** tab.
-5. For the viewer, install `editor/blender/rewraithed_viewer.py` the same way, and set its
-   **Editor folder** to the `editor` folder of the repository. Its other settings can stay empty.
 
 ## Editing a unit
 
