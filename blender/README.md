@@ -53,6 +53,9 @@ Rewraithed/
    * The search box finds rooms by name or area: `mrlock`, `Morlock`, `city9`.
    * **Next to** has the rooms behind the doorways, so you can walk through the game room by room.
    * The level editor's unit box gets the same room, if the editor is on the same version.
+
+   ![The Maps tab, with the Morlock area open and mrlock2 of the February prototype](../screenshots/maps.png)
+
 4. Look around, in the **Viewer** tab. Blue shapes are doorways. Red marks are objects.
    * **Material / Spectral** switches the realm.
    * **Load Neighbours** adds the nearest rooms.
