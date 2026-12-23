@@ -1,9 +1,9 @@
 """Look at a room from the command line.
 
     python -m viewer builds --game <game folder>
-    python -m viewer units --build july --game <game folder>
+    python -m viewer units --build 1999-07-14 --game <game folder>
     python -m viewer room city9 --build retail --game <game folder>
-    python -m viewer compare city9 april july --game <game folder>
+    python -m viewer compare city9 1999-04-14 1999-07-14 --game <game folder>
 
 Without --game: the folder in REWRAITHED_GAME, else the current one. The
 Remaster is found in Steam's libraries, or in the folder in REWRAITHED_REMASTER.

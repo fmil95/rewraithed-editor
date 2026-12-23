@@ -46,11 +46,11 @@ MARK = "rewr_view"          # custom property of its objects: what each one is
 CLIP_END = 5000.0
 # kind of element -> its name, colour, opacity and icon
 KINDS = {"portal": ("Doorways", (0.10, 0.62, 1.0), 0.42, "MOD_MIRROR"), "object": ("Objects", (1.0, 0.32, 0.25), 1.0, "OBJECT_DATA")}
-# build -> its name, and its short name for the bar. The place in this list is its number in the menu, which
-# a saved file has: a new build goes to the end
-LABELS = {"retail": ("Retail", "Retail"), "july": ("July 14 prototype", "Jul 99"), "mods": ("Your Mods", "Mods"),
-          "lost": ("Lost Levels", "Lost Levels"), "february": ("February 4 prototype", "Feb 99"),
-          "april": ("April 14 prototype", "Apr 99"), "remaster": ("Remaster", "Remaster")}
+# build -> its name, and its short name for the bar. The others are prototypes, named by their date. The place in
+# this list is its number in the menu, which a saved file has: a new build goes to the end
+LABELS = {"retail": ("Retail", "Retail"), "mods": ("Your Mods", "Mods"), "lost": ("Lost Levels", "Lost Levels"),
+          "remaster": ("Remaster", "Remaster")}
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 VIEWS = {"TOGGLE": "One at a time", "OVERLAY": "Overlay", "SIDE": "Side by side"}
 # faces of an overlay -> colour
 OVERLAY = {"same": (0.36, 0.37, 0.40), "removed": (1.0, 0.10, 0.08), "new": (0.12, 0.90, 0.22)}
@@ -336,8 +336,21 @@ def _gems(elements, realm):
         np.repeat(np.array(places, "f") * SCALE, len(GEM), 0)
 
 
+def _label(build):
+    """Its name: "Retail", "Feb 4, 1999"."""
+    if build in LABELS:
+        return LABELS[build][0]
+    year, month, day = (int(n) for n in build.split("-"))
+    return "%s %d, %d" % (MONTHS[month - 1], day, year)
+
+
 def _short(build):
-    return LABELS[build][1] if build in LABELS else build
+    """Its name in the bar: "Feb 99", or "Feb 4" when another prototype is of the same month."""
+    if build in LABELS:
+        return LABELS[build][1]
+    day = _label(build).split(",")[0]
+    same = [i for i in _ITEMS.get(_game_dir(), ()) if i[0].startswith(build[:7])]
+    return day if len(same) > 1 else "%s %s" % (day.split()[0], build[2:4])
 
 
 def _place(offset):
@@ -786,7 +799,7 @@ class REWR_VIEW_OT_show(_Shows, bpy.types.Operator):
             return {"TOGGLE": "One of the two versions. Page Up and Page Down change to the other one",
                     "OVERLAY": "Both in one picture: grey faces are the same, red ones are removed, green ones are new",
                     "SIDE": "Two views with one camera"}.get(value, "")
-        name = LABELS.get(value, (value,))[0]
+        name = _label(value) if value in _have(context.scene.rewr_viewer.versions) else value
         return "%s. The same files as the version before it" % name if value + "=" in context.scene.rewr_viewer.versions.split() \
             else name
 
@@ -875,7 +888,7 @@ def _build_items(self, context):
         # The number of an entry is its own: a build that comes or goes does not change the choice.
         # A new scene has 0: that is retail, or the first one if there is no retail.
         zero = "retail" if "retail" in names else names[0]
-        _ITEMS[game] = [(n, LABELS.get(n, (n,))[0], "", 0 if n == zero else list(LABELS).index(n) if n in LABELS else
+        _ITEMS[game] = [(n, _label(n), "", 0 if n == zero else list(LABELS).index(n) if n in LABELS else
                          int(n.replace("-", ""))) for n in names]
     return _ITEMS[game]
 
@@ -944,22 +957,30 @@ class RewraithedViewPreferences(bpy.types.AddonPreferences):
         self.layout.prop(self, "game_dir")
         self.layout.prop(self, "library_dir")
         self.layout.prop(self, "remaster_dir")
-        text, good = _found()
-        self.layout.label(text=text, icon="CHECKMARK" if good else "ERROR")
+        box = self.layout.box().column(align=True)
+        for name, text, icon in _found():
+            row = box.split(factor=0.25 if text else 1.0)
+            row.label(text=name, icon=icon)
+            if text:
+                row.label(text=text)
 
 
 def _found():
-    """(what the settings lead to, as one line, whether that is right)."""
-    if not _game_dir():
-        return "Set the Rewraithed Folder", False
+    """[(name, where it is, icon)] for the settings: each version of the game, or what is wrong."""
+    game = _game_dir()
+    if not game:
+        return [("Set the Rewraithed Folder", "", "ERROR")]
     try:
-        _library("sources")
-    except ViewError as e:
-        return str(e), False
-    items = _build_items(None, None)
-    if items is _NO_ITEMS:
-        return "No game in %s: put a disc in its disc or proto folder" % _game_dir(), False
-    return "Found: " + ", ".join(i[1] for i in items), True
+        sources = _library("sources")
+        places, bad = sources.places(game, _remaster_dir()), sources.unsupported(game)
+    except (ViewError, OSError) as e:
+        return [(str(e), "", "ERROR")]
+    inside = os.path.join(os.path.normpath(game), "")
+    out = [(_label(n), p[len(inside):] if os.path.normpath(p).startswith(inside) else p, "CHECKMARK")
+           for n, p in ((n, os.path.normpath(p)) for n, p in places)]
+    if not places:
+        out = [("No game in %s: put a disc in its disc or proto folder" % game, "", "ERROR")]
+    return out + [(n, "The viewer cannot read this disc", "ERROR") for n in bad]
 
 
 class REWR_VIEW_PT_panel(bpy.types.Panel):
@@ -977,7 +998,7 @@ class REWR_VIEW_PT_panel(bpy.types.Panel):
         row.prop(view, "build", text="")
         row.operator("rewr_view.reload", text="", icon="FILE_REFRESH")
         for folder in _UNSUPPORTED.get(_game_dir(), ()):
-            layout.label(text="proto/%s: this build is not supported" % folder, icon="INFO")
+            layout.label(text="proto/%s: the viewer cannot read this disc" % folder, icon="INFO")
         row = layout.row(align=True)
         row.prop(view, "unit", text="", icon="VIEWZOOM")
         row.operator("rewr_view.open", text="Open")

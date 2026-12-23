@@ -328,7 +328,7 @@ class Sources(unittest.TestCase):
         g.file("lost", "index.txt")
         g.add("proto/1999-04-14/areas", "test1")
         g.file("proto", "1999-04-14", "areas", "index.txt")
-        self.assertEqual(sources.builds(g.path), ["lost", "1999-04-14"])
+        self.assertEqual(sources.builds(g.path), ["1999-04-14", "lost"])
         build = self.open("lost")
         self.assertEqual(build.units(), ["test2", "test10"])
         self.assertEqual(build.read_unit("test2"), rooms.drm("test2"))
@@ -360,21 +360,60 @@ class Sources(unittest.TestCase):
         flat = {disc.level_path("test1"): rooms.drm("test1", build="february"), disc.level_path("test2"): rooms.drm("other2"),
                 disc.level_path("test1")[:-3] + "crm": rooms.crm(), "\\kain2\\nothing.drm": b""}
         self.game.file("proto", "one", "game.img", data=flat_image(flat))
-        self.game.file("proto", "two", "game.bin", data=image({"test3": rooms.drm("test3", build="april")}))
+        self.game.file("proto", "two", "game.bin", data=image({"test3": rooms.drm("test3", build="april")}, (1999, 4, 14)))
         self.game.file("proto", "three", "game.bin", data=image({"test4": rooms.drm("test4")}))
         unknown = bytearray(rooms.drm("test5"))
         struct.pack_into("<I", unknown, 2048 + layouts.VERSION, 0x3C204130)
         self.game.file("proto", "four", "game.bin", data=image({"test5": bytes(unknown)}))
         self.game.file("proto", "five", "game.bin", data=b"no disc")
         self.game.file("proto", "six", "readme.txt")
-        self.assertEqual(sources.builds(self.game.path), ["february", "april", "july"])
-        self.assertEqual(sources.unsupported(self.game.path), ["five", "four"])
-        for name, unit in (("february", "test1"), ("april", "test3"), ("july", "test4")):
+        self.game.file("proto", "seven", "game.bin", data=image({"test4": rooms.drm("test4")}, (1900, 0, 0)))
+        self.game.file("proto", "eight", "game.bin", data=image({"test4": rooms.drm("test4")}, (1980, 1, 1)))      # an unset clock
+        self.assertEqual(sources.builds(self.game.path), ["1999-02-04", "1999-04-14", "1999-07-14"])
+        self.assertEqual(sources.unsupported(self.game.path), ["eight", "five", "four", "seven"])       # seven has no date
+        for name, unit in (("1999-02-04", "test1"), ("1999-04-14", "test3"), ("1999-07-14", "test4")):
             self.assertEqual(self.open(name).units(), [unit])
-        room = scene.load_room(self.open("february"), "test1")
+        room = scene.load_room(self.open("1999-02-04"), "test1")
         self.assertEqual((things(room), room.problems), (things(read()), []))
         with self.assertRaises(sources.BuildError):
-            self.open("february").read_unit("test3")
+            self.open("1999-02-04").read_unit("test3")
+
+    def test_the_date_of_a_prototype(self):
+        g, day = self.game, lambda *date: image({"test1": rooms.drm("test1")}, date)        # noqa: E731
+        g.file("proto", "1999-06-18", "1999-06-16.bin", data=day(1999, 6, 17))              # a folder's name says it better
+        g.file("proto", "Legacy of Kain - Soul Reaver (Jul 8, 1999 prototype)", "game.bin", data=day(1999, 7, 7))
+        g.file("proto", "x", "KAIN2 May 12, 1999.img", data=day(1999, 5, 11))               # then the image's
+        g.file("proto", "Mayor 12, 199", "game.img", data=day(1999, 1, 23))                 # that is no date
+        g.file("proto", "loose.bin", data=day(1999, 2, 16))                                 # it has no folder
+        want = [("1999-01-23", "Mayor 12, 199/game.img"), ("1999-02-16", "loose.bin"), ("1999-05-12", "x/KAIN2 May 12, 1999.img"),
+                ("1999-06-18", "1999-06-18/1999-06-16.bin"),
+                ("1999-07-08", "Legacy of Kain - Soul Reaver (Jul 8, 1999 prototype)/game.bin")]
+        want = [(date, os.path.join(g.path, "proto", *place.split("/"))) for date, place in want]
+        self.assertEqual(sources.prototypes(g.path), want)
+        g.file("disc", "game.bin", data=image({"test1": rooms.drm("test1")}))
+        g.add("lost", "test3")
+        g.file("lost", "index.txt")
+        places = want + [("retail", os.path.join(g.path, "disc", "game.bin")), ("lost", os.path.join(g.path, "lost"))]
+        self.assertEqual(sources.places(g.path), places)
+        self.assertEqual(sources.builds(g.path), [name for name, _ in places])
+
+    def test_a_disc_and_the_maps_that_the_launcher_made_of_it(self):
+        g = self.game
+        g.file("proto", "1999-06-18", "game.bin", data=image({"test1": rooms.drm("test1", door=6)}, (1999, 6, 18)))
+        for date in ("1999-06-18", "1999-01-23"):
+            g.add("proto/%s/areas" % date, "test1", door=9)
+            g.file("proto", date, "areas", "index.txt")
+        self.assertEqual(sources.builds(g.path), ["1999-01-23", "1999-06-18"])
+        self.assertEqual([scene.load_room(self.open(b), "test1").portals[0].MSignalID for b in sources.builds(g.path)], [9, 6])
+
+    def test_only_the_game_of_july_14_can_have_mods(self):
+        g = self.game
+        g.add("mods", "test1", door=9)
+        g.file("proto", "a", "game.bin", data=image({"test7": rooms.drm("test7")}, (1999, 6, 18)))
+        self.assertEqual(sources.builds(g.path), ["1999-06-18"])
+        g.file("proto", "b", "game.bin", data=image({"test7": rooms.drm("test7", door=5)}))
+        self.assertEqual(sources.builds(g.path), ["1999-06-18", "1999-07-14", "mods"])
+        self.assertEqual(scene.load_room(self.open("mods"), "test7").portals[0].MSignalID, 5)
 
     def test_the_hash_of_february_counts_backslashes(self):
         self.assertEqual(archives.february_hash("ab1.crm"), archives.july_hash("ab1.crm"))
@@ -387,7 +426,7 @@ class Sources(unittest.TestCase):
         g.file("proto", "a", "game.bin", data=image({"test1": rooms.drm("test1"), "test2": rooms.drm("test2", door=7)}))
         g.add("lost", "test3")
         g.file("lost", "index.txt")
-        july, retail, lost = (self.open(n) for n in ("july", "retail", "lost"))
+        july, retail, lost = (self.open(n) for n in ("1999-07-14", "retail", "lost"))
         self.assertEqual(july.digest("test1"), retail.digest("test1"))
         self.assertNotEqual(july.digest("test2"), retail.digest("test2"))
         self.assertIsNone(retail.digest("test3"))
@@ -582,8 +621,11 @@ class Join(unittest.TestCase):
         self.assertIn("test9", problems[0])
 
 
-def image(units):
-    """A disc whose BIGFILE.DAT has a directory for each unit, with these levels."""
+JULY_14 = (1999, 7, 14)
+
+
+def image(units, date=JULY_14):
+    """A disc whose BIGFILE.DAT has a directory for each unit, with these levels, and was made on this date."""
     big = bytearray(struct.pack("<i", 2) + struct.pack("<hhi", 0, 0, 0) + struct.pack("<hhi", 1, len(units), 0))
     root, sub = len(big), len(big) + 4
     struct.pack_into("<i", big, 8, root)
@@ -593,7 +635,7 @@ def image(units):
     for unit, data in units.items():
         big += struct.pack("<iiiI", disc.hash_name(disc.level_path(unit)), len(data), pos, 0)
         pos += len(data)
-    return volume(bytes(big + b"".join(units.values())))
+    return volume(bytes(big + b"".join(units.values())), date)
 
 
 def flat_file(files, entry, hash):
@@ -606,15 +648,17 @@ def flat_file(files, entry, hash):
     return bytes(big.ljust(2048, b"\0")) + b"".join(d.ljust((len(d) + 2047) // 2048 * 2048, b"\0") for d in files.values())
 
 
-def flat_image(files):
-    return volume(flat_file(files, 24, archives.february_hash))
+def flat_image(files, date=(1999, 2, 4)):
+    return volume(flat_file(files, 24, archives.february_hash), date)
 
 
-def volume(big):
+def volume(big, date):
     """A disc image, 2048 bytes for each sector, whose only file is BIGFILE.DAT."""
     def record(name, lba, size, flags):
         n = 33 + len(name) + (33 + len(name)) % 2
-        return (struct.pack("<BBIIII7xBBBHHB", n, 0, lba, 0, size, 0, flags, 0, 0, 1, 0, len(name)) + name).ljust(n, b"\0")
+        year, month, day = date
+        return (struct.pack("<BBIIIIBBB4xBBBHHB", n, 0, lba, 0, size, 0, year - 1900, month, day, flags, 0, 0, 1, 0, len(name)) +
+                name).ljust(n, b"\0")
     folder = record(b"BIGFILE.DAT;1", 18, len(big), 0)
     head = bytearray(2048)
     head[0:6] = b"\1CD001"

@@ -10,16 +10,17 @@ Run it from the folder that has `viewer` in it. `--game` is your Rewraithed Fold
 ```
 python -m viewer builds --game C:\Games\Rewraithed
 python -m viewer room city9 --build retail --game C:\Games\Rewraithed
-python -m viewer compare city9 april july --game C:\Games\Rewraithed
+python -m viewer compare city9 1999-04-14 1999-07-14 --game C:\Games\Rewraithed
 ```
 
 | build | where the library finds it |
 |---|---|
 | `retail` | the disc image in `disc` |
-| `february`, `april`, `july` | a disc image in any folder of `proto`. Its levels tell which build it is |
+| a date, like `1999-02-04` | a prototype's disc image in `proto`, or in any folder there. Else the maps that the launcher extracted to `proto/<date>/areas` |
 | `remaster` | Steam's libraries, or the folder in `REWRAITHED_REMASTER` |
 | `lost`, `mods` | the folders with these names |
-| a date | the maps that the launcher extracted to `proto/<date>/areas` |
+
+A prototype's date comes from the name of its folder or image. Without one there, the library reads it from the disc.
 
 It does not read the prototypes of January 23, February 16 and May 12, 1999 yet.
 

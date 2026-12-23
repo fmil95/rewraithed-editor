@@ -92,7 +92,7 @@ def _game_dir():
 # The games' discs next to the exes, as the launcher's Game Version uses them:
 # the US release's in disc (rewraithed.exe), then the July 14 prototype's in
 # proto/1999-07-14, where Load Earlier Areas unpacks it (rewraithed-jly14.exe).
-# The July disc can also be in another folder of proto: its levels tell.
+# The July disc can also be in another folder of proto: its date tells.
 RETAIL_NAME = "Legacy of Kain - Soul Reaver (v1.1)"
 DISC_FOLDERS = (("disc",), "rewraithed.exe"), (("proto", "1999-07-14"), "rewraithed-jly14.exe")
 
@@ -114,18 +114,18 @@ def _found_disc():
         image = _image_in(os.path.join(_game_dir(), *parts))
         if image:
             return image, exe
-    july = _prototype_discs().get("july", "")
+    july = dict(_prototype_discs()).get(DISC_FOLDERS[1][0][1], "")
     return july, "rewraithed-jly14.exe" if july else "rewraithed.exe"
 
 
 def _prototype_discs():
-    """{build: disc image} of the folders in proto, from the viewer's library."""
+    """[(date, disc image)] of the prototypes in proto, from the viewer's library."""
     root = os.path.dirname(_tools_dir())
     if not root or not _game_dir() or not os.path.isfile(os.path.join(root, "viewer", "sources.py")):
-        return {}
+        return []
     if root not in sys.path:
         sys.path.append(root)
-    return importlib.import_module("viewer.sources").prototype_discs(_game_dir())
+    return importlib.import_module("viewer.sources").prototypes(_game_dir())
 
 
 def _disc_path():
@@ -240,25 +240,32 @@ def _ver_label(v):
     return v
 
 
-# the launcher extracts the disc of a folder in proto only if the folder has this name
-PROTOTYPE_DATES = {"february": "1999-02-04", "april": "1999-04-14", "july": "1999-07-14"}
+def _waiting():
+    """[(date, disc image)] of the prototypes that the launcher has to extract before they can be edited."""
+    ready = _proto_versions()
+    return [(d, image) for d, image in _prototype_discs() if d not in ready and image != _disc_path()]
 
 
 def _found():
-    """[(line, icon)] for the settings: what is ready to edit, and what each other disc in proto still needs."""
+    """[(name, what it is ready for, icon)] for the settings: each disc, then what it takes to edit the prototypes."""
     problem = _setup_problem()
     if problem:
-        return [(problem, "ERROR")]
-    ready = [MAIN] + _proto_versions() + [LOST] * _lost_ready()
-    out, todo = [("Ready to edit: " + ", ".join(_ver_label(v) for v in ready), "CHECKMARK")], []
-    for build, image in _prototype_discs().items():
-        date, folder = PROTOTYPE_DATES.get(build), os.path.basename(os.path.dirname(image))
-        if date and date not in ready and image != _disc_path():
-            rename = "" if folder == date else "rename proto/%s to %s, then " % (folder, date)
-            todo.append((date, "%s: %spress Load Earlier Areas in the launcher" % (_ver_label(date), rename)))
-    out += [(line, "INFO") for _, line in sorted(todo)]
-    if todo:
-        out.append(("To look at them without that, use the level viewer add-on", "INFO"))
+        return [(problem, "", "ERROR")]
+    waiting, root = _waiting(), _proto_dir()
+    place = {d: os.path.relpath(os.path.dirname(image), root) for d, image in waiting}
+    protos = sorted([(d, "Ready to edit") for d in _proto_versions()] +
+                    [(d, "Found in proto/%s. Look at it in the level viewer" % p if p != "." else
+                      "Found in proto. Look at it in the level viewer") for d, p in place.items()])
+    rows = [(MAIN, "Ready to edit")] + protos + [(LOST, "Ready to edit")] * _lost_ready()
+    out = [(_ver_label(v), text, "CHECKMARK") for v, text in rows]
+    if waiting:
+        out.append(("", "To edit a prototype, press Load Earlier Areas in the launcher", "INFO"))
+        # the launcher passes over a folder that has another name, and a disc without a folder
+        names = ["%s to %s" % (p, d) for d, p in place.items() if p not in (d, ".")]
+        if names:
+            out.append(("", "First rename its folder: " + ", ".join(names), "BLANK1"))
+        if "." in place.values():
+            out.append(("", "First put each disc in a folder of its own, with its date as the name (1999-02-04)", "BLANK1"))
     return out
 
 
@@ -321,8 +328,14 @@ class RewraithedPreferences(bpy.types.AddonPreferences):
         col = self.layout.column()
         col.prop(self, "game_dir")
         col.prop(self, "tools_dir")
-        for line, icon in _found():
-            col.label(text=line, icon=icon)
+        box = self.layout.box().column(align=True)
+        for name, text, icon in _found():
+            if name and text:
+                row = box.split(factor=0.25)
+                row.label(text=name, icon=icon)
+                row.label(text=text)
+            else:
+                box.label(text=name or text, icon=icon)
 
 
 # --- running the tools --------------------------------------------------------
@@ -2790,6 +2803,9 @@ class REWR_PT_panel(bpy.types.Panel):
         split = box.split(factor=0.38)
         split.label(text="Game Version:")
         split.prop(s, "rewr_version", text="")
+        waiting = ", ".join(_ver_label(d) for d, _ in _waiting())
+        if waiting:
+            box.operator("preferences.addon_show", text="How to edit " + waiting, icon="INFO", emboss=False).module = _addon_key()
         row = box.row(align=True)
         if len(s.rewr_units):
             row.prop_search(s, "rewr_unit", s, "rewr_units", text="", icon="WORLD")

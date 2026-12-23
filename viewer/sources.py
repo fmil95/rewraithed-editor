@@ -2,14 +2,15 @@
 
 open_build(name, game folder) finds:
 
-    february, april, july   the prototypes' discs, each in a folder of proto/
+    <yyyy-mm-dd>            a prototype: its disc in proto/ or in a folder there, else its maps that
+                            the launcher extracted (proto/<date>/areas/)
     retail                  the US release's disc in disc/
     remaster                Soul Reaver 1 & 2 Remastered, where Steam has it
     lost                    the Lost Levels that the launcher converted (lost/)
     mods                    the player's edited units (mods/) in front of the disc
-    <yyyy-mm-dd>            a prototype's maps that the launcher extracted (proto/<date>/areas/)
 
-A disc in proto/ has the build that its levels name (layouts.py), whatever its
+A prototype's date is in the name of its folder or of its image, as the port's
+launcher has it. Else the disc tells it (archives.disc_date), whatever the
 folder is called. A build of folders reads what the folders lack from the disc,
 as the port does. Its units() are its own only, so a room that it lacks shows
 as absent.
@@ -27,6 +28,9 @@ from . import archives, layouts
 RETAIL_NAME = "Legacy of Kain - Soul Reaver (v1.1)"
 IMAGES = (".bin", ".img", ".iso")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+DATE_TEXT = re.compile(r"\b(%s)[a-z.]* (\d{1,2}), (\d{4})\b" % "|".join(MONTHS), re.I)      # Jun 18, 1999
+JULY_GAME = "1999-07-14"                    # the prototype that the port plays as a game of its own
 UNIT = re.compile(r"[a-z]+[0-9]+")
 STEAM = ("~/.local/share/Steam", "~/.steam/steam", "~/.var/app/com.valvesoftware.Steam/.local/share/Steam",
          "C:/Program Files (x86)/Steam")
@@ -46,9 +50,13 @@ def _folder(path):
     return sorted(os.listdir(path)) if os.path.isdir(path) else []
 
 
+def _is_image(name):
+    return name.lower().endswith(IMAGES) and not name.lower().endswith(".img.bin")
+
+
 def _image(folder):
     """The disc image in a folder, the release's own name first."""
-    names = [n for n in _folder(folder) if n.lower().endswith(IMAGES) and not n.lower().endswith(".img.bin")]
+    names = [n for n in _folder(folder) if _is_image(n)]
     names.sort(key=lambda n: not n.startswith(RETAIL_NAME))
     return os.path.join(folder, names[0]) if names else None
 
@@ -154,18 +162,19 @@ class Build:
 
 # --- where the builds are -----------------------------------------------------
 
-_KNOWN = {}         # (image, size, time) -> the build of a disc: a menu asks often
+_KNOWN = {}         # (image, size, time) -> _disc_date(): a menu asks often
 
 
-def _build_of(image):
-    """The build that a prototype's disc has, or None for one that the viewer cannot read."""
+def _disc_date(image):
+    """The date of a disc that the viewer can read, "" if it does not have one. None: no disc of a known build."""
     key = image, os.path.getsize(image), os.path.getmtime(image)
     if key not in _KNOWN:
         _KNOWN[key] = None
         try:
             archive = archives.open_disc(image)
             try:
-                _KNOWN[key] = next((layout.build for _, layout in _levels(archive) if layout), None)
+                if any(layout for _, layout in _levels(archive)):
+                    _KNOWN[key] = archives.disc_date(image) or ""
             finally:
                 archive.close()
         except BROKEN:
@@ -173,29 +182,41 @@ def _build_of(image):
     return _KNOWN[key]
 
 
+def _name_date(name):
+    """The date in a file's or a folder's name, or None."""
+    m = DATE.search(name)
+    if m:
+        return m.group()
+    m = DATE_TEXT.search(name)
+    return "%s-%02d-%02d" % (m.group(3), MONTHS.index(m.group(1).title()) + 1, int(m.group(2))) if m else None
+
+
 def _prototypes(game):
-    """{build: disc image} of proto/, and the folders with a disc that is none of them."""
+    """{date: disc image} of proto/, and the names of those that cannot be read or have no date."""
     found, others = {}, []
     root = os.path.join(game, "proto")
     for name in _folder(root):
-        image = _image(os.path.join(root, name))
+        path = os.path.join(root, name)
+        image = path if _is_image(name) and os.path.isfile(path) else _image(path)
         if image is None:
             continue
-        build = _build_of(image)
-        if build is None:
-            others.append(name)
+        date = _disc_date(image)
+        if date is not None:
+            date = _name_date(name) or _name_date(os.path.basename(image)) or date
+        if date:
+            found.setdefault(date, image)
         else:
-            found.setdefault(build, image)
+            others.append(name)
     return found, others
 
 
-def prototype_discs(game):
-    """{build: disc image} of the prototypes, whatever their folders are called."""
-    return _prototypes(game)[0]
+def prototypes(game):
+    """[(date, disc image)] of the prototypes, the oldest first."""
+    return sorted(_prototypes(game)[0].items())
 
 
 def unsupported(game):
-    """The folders of proto/ with a disc of a build that has no layout here."""
+    """The names in proto/ of discs of a build that has no layout here, or without a date."""
     return _prototypes(game)[1]
 
 
@@ -244,34 +265,36 @@ def _extracted(game):
     return [n for n in _folder(root) if DATE.fullmatch(n) and os.path.isfile(os.path.join(root, n, "areas", "index.txt"))]
 
 
+def places(game, remaster=""):
+    """[(name, its file or folder)] of the builds that are here, the oldest first. `remaster`: its folder, if a person chose one."""
+    here = lambda *parts: os.path.join(game, *parts)        # noqa: E731
+    protos = {**{d: here("proto", d, "areas") for d in _extracted(game)}, **dict(prototypes(game))}
+    out = sorted(protos.items())
+    retail, new, lost = _image(here("disc")), remaster_folder(remaster), here("lost")
+    if retail:
+        out.append(("retail", retail))
+    if new:
+        out.append(("remaster", new))
+    if os.path.isfile(os.path.join(lost, "index.txt")):
+        out.append(("lost", lost))
+    if (retail or os.path.isfile(protos.get(JULY_GAME, ""))) and _folder_units(here("mods")):
+        out.append(("mods", here("mods")))
+    return out
+
+
 def builds(game, remaster=""):
-    """The names of the builds that are here, the oldest first. `remaster`: its folder, if a person chose one."""
-    protos, _ = _prototypes(game)
-    out = [n for n in ("february", "april", "july") if n in protos]
-    if _image(os.path.join(game, "disc")):
-        out.append("retail")
-    if remaster_folder(remaster):
-        out.append("remaster")
-    if os.path.isfile(os.path.join(game, "lost", "index.txt")):
-        out.append("lost")
-    if ("retail" in out or "july" in out) and _folder_units(os.path.join(game, "mods")):
-        out.append("mods")
-    return out + _extracted(game)
+    """The names of the builds that are here, the oldest first."""
+    return [name for name, _ in places(game, remaster)]
 
 
 def open_build(name, game, remaster=""):
-    have = builds(game, remaster)
+    have = dict(places(game, remaster))
     if name not in have:
         raise BuildError("no build %r in %s (it has: %s)" % (name, game, ", ".join(have) or "none"))
+    place = have[name]
     if name == "remaster":
-        folder = remaster_folder(remaster)
-        return Build(name, (), archives.open_remaster(folder), _bonus_units(folder), archives.Pages(folder))
-    protos, _ = _prototypes(game)
-    if name in protos:
-        return Build(name, archive=archives.open_disc(protos[name]))
-    image = _image(os.path.join(game, "disc")) or protos.get("july")
-    archive = archives.open_disc(image) if image else None
-    if name == "retail":
-        return Build(name, archive=archive)
-    folder = name if name in ("mods", "lost") else os.path.join("proto", name, "areas")
-    return Build(name, [os.path.join(game, folder)], archive)
+        return Build(name, (), archives.open_remaster(place), _bonus_units(place), archives.Pages(place))
+    if os.path.isfile(place):
+        return Build(name, archive=archives.open_disc(place))
+    image = _image(os.path.join(game, "disc")) or _prototypes(game)[0].get(JULY_GAME)
+    return Build(name, [place], archives.open_disc(image) if image else None)

@@ -217,14 +217,14 @@ def test_saved_file():
 
 MOVED = (300, -40, 7)
 HIGHER = [(*v[:2], 95) if i == 4 else v for i, v in enumerate(rooms.VERTICES)]     # another place for a corner of 4 faces
-VERSIONS = "february april july retail= -lost"
+VERSIONS = "1999-02-04 1999-04-14 1999-07-14 retail= -lost"
 
 
-def disc(*where, flat=False, **units):
+def disc(*where, flat=False, date=(1999, 7, 14), **units):
     path = os.path.join(GAME.name, "discs", *where)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
-        f.write(flat_image({"\\kain2\\area\\test\\bin\\%s.drm" % u: d for u, d in units.items()}) if flat else image(units))
+        f.write(flat_image({"\\kain2\\area\\test\\bin\\%s.drm" % u: d for u, d in units.items()}) if flat else image(units, date))
 
 
 def versions():
@@ -234,7 +234,7 @@ def versions():
     late = dict(test1=rooms.drm("test1"), test2=rooms.drm(**second))
     disc("proto", "a", "game.img", flat=True, test1=rooms.drm("test1", build="february", move=MOVED),
          test2=rooms.drm(**{**second, "at": (900, 0, 0)}, build="february"))
-    disc("proto", "b", "game.bin", test1=rooms.drm("test1", build="april", vertices=HIGHER, intros=rooms.INTROS[1:]))
+    disc("proto", "b", "game.bin", date=(1999, 4, 14), test1=rooms.drm("test1", build="april", vertices=HIGHER, intros=rooms.INTROS[1:]))
     disc("proto", "c", "game.bin", **late)
     disc("disc", "game.bin", **late)
     folder = os.path.join(GAME.name, "discs", "lost", "kain2", "area", "test", "bin")
@@ -281,26 +281,36 @@ def camera():
 
 def test_which_versions_there_are():
     versions()
-    assert [i[0] for i in addon._build_items(view, None)] == ["february", "april", "july", "retail", "lost"]
+    assert [i[0] for i in addon._build_items(view, None)] == ["1999-02-04", "1999-04-14", "1999-07-14", "retail", "lost"]
     assert next(i[3] for i in addon._build_items(view, None) if i[0] == "retail") == 0
     open_room("test1")
     assert (view.versions, view.open_build, view.mode) == (VERSIONS, "retail", "LEVEL"), view.versions
     pair = addon._pair
-    assert pair(VERSIONS, "retail") == ("april", "retail")              # july has the same files
-    assert pair(VERSIONS, "april") == ("february", "april")
-    assert pair(VERSIONS, "february") == ("april", "february")
-    assert pair(VERSIONS, "retail", "february") == ("february", "retail")
-    assert pair(VERSIONS, "retail", "lost") == ("april", "retail")
-    assert pair("july retail=", "retail") == ("july", "retail") and pair("july -lost", "july") is None
+    assert pair(VERSIONS, "retail") == ("1999-04-14", "retail")              # july has the same files
+    assert pair(VERSIONS, "1999-04-14") == ("1999-02-04", "1999-04-14")
+    assert pair(VERSIONS, "1999-02-04") == ("1999-04-14", "1999-02-04")
+    assert pair(VERSIONS, "retail", "1999-02-04") == ("1999-02-04", "retail")
+    assert pair(VERSIONS, "retail", "lost") == ("1999-04-14", "retail")
+    assert pair("1999-07-14 retail=", "retail") == ("1999-07-14", "retail") and pair("1999-07-14 -lost", "1999-07-14") is None
+
+
+def test_names_of_versions():
+    assert addon._build_items(view, None)[0][:2] == ("1999-02-04", "Feb 4, 1999")
+    assert [addon._short(b) for b in ("1999-02-04", "retail", "lost")] == ["Feb 99", "Retail", "Lost Levels"]
+    items = addon._ITEMS[addon._game_dir()]
+    items.append(("1999-02-16", "Feb 16, 1999", "", 19990216))      # two in one month: the day tells them apart
+    assert [addon._short(b) for b in ("1999-02-04", "1999-02-16", "1999-04-14")] == ["Feb 4", "Feb 16", "Apr 99"]
+    items.pop()
+    assert len({i[3] for i in items}) == len(items)
 
 
 def test_the_next_version():
     room, before = addon._room("retail", "test1"), camera()
     view.show_object = False
     view.realm = "SPECTRAL"
-    show("open_build", "february")
-    assert (view.open_build, view.build, view.realm) == ("february", "february", "SPECTRAL")
-    assert (in_scene()["test1 (february)"] == room.positions["spectral"]).all(), "the common walls are not at one place"
+    show("open_build", "1999-02-04")
+    assert (view.open_build, view.build, view.realm) == ("1999-02-04", "1999-02-04", "SPECTRAL")
+    assert (in_scene()["test1 (1999-02-04)"] == room.positions["spectral"]).all(), "the common walls are not at one place"
     assert (points() == room.positions["spectral"] + MOVED).all()
     assert (points("object")[:6] - points("object")[:6].min(0)).any() and bpy.data.collections["Rewraithed object"].hide_viewport
     assert camera() == before, "the view has moved"
@@ -309,15 +319,15 @@ def test_the_next_version():
     for by in (1, 1, 1, 1, -1, -1):
         bpy.ops.rewr_view.step(by=by)
         seen.append(view.open_build)
-    assert seen == ["april", "july", "retail", "february", "retail", "july"], seen
-    assert "lost" in refused(show, "open_build", "lost") and view.open_build == "july"
-    assert "nothing" in refused(show, "nothing", "july")
-    assert (in_scene()["test1 (july)"] == room.positions["material"]).all()
+    assert seen == ["1999-04-14", "1999-07-14", "retail", "1999-02-04", "retail", "1999-07-14"], seen
+    assert "lost" in refused(show, "open_build", "lost") and view.open_build == "1999-07-14"
+    assert "nothing" in refused(show, "nothing", "1999-07-14")
+    assert (in_scene()["test1 (1999-07-14)"] == room.positions["material"]).all()
 
 
 def test_undo_of_a_version():
     show("open_build", "retail")
-    show("open_build", "february")
+    show("open_build", "1999-02-04")
     bpy.ops.ed.undo()
     v = scene_view()
     assert v.open_build == "retail" and list(in_scene()) == ["test1 (retail)"], (v.open_build, list(in_scene()))
@@ -329,16 +339,16 @@ def test_neighbours_of_another_version():
     view.neighbours = 5
     bpy.ops.rewr_view.neighbours()
     assert list(in_scene()) == ["test1 (retail)", "test2 (retail)"]
-    show("open_build", "february")
+    show("open_build", "1999-02-04")
     found = in_scene()
-    assert list(found) == ["test1 (february)", "test2 (february)"], list(found)
-    assert (found["test1 (february)"] == addon._room("retail", "test1").positions["material"]).all(), "the room has jumped"
+    assert list(found) == ["test1 (1999-02-04)", "test2 (1999-02-04)"], list(found)
+    assert (found["test1 (1999-02-04)"] == addon._room("retail", "test1").positions["material"]).all(), "the room has jumped"
     door = lambda points: points[points[:, 0].argsort(kind="stable")]          # noqa: E731
     doors = in_scene("portal")
-    a, b = (door(doors["%s (february) portal" % u]) for u in ("test1", "test2"))
+    a, b = (door(doors["%s (1999-02-04) portal" % u]) for u in ("test1", "test2"))
     assert (a == b).all(), "the doorways do not meet"
-    show("open_build", "april")
-    assert list(in_scene()) == ["test1 (april)"]                                # there is no test2
+    show("open_build", "1999-04-14")
+    assert list(in_scene()) == ["test1 (1999-04-14)"]                                # there is no test2
     show("open_build", "retail")
     assert len(in_scene()) == 2
     open_room("test1")
@@ -348,13 +358,13 @@ def test_neighbours_of_another_version():
 def test_overlay():
     show("open_build", "retail")
     show("mode", "COMPARE")
-    assert (view.first, view.second, view.compare_view) == ("april", "retail", "OVERLAY")
+    assert (view.first, view.second, view.compare_view) == ("1999-04-14", "retail", "OVERLAY")
     count = lambda: {o.name: o["rewr_count"] for o in addon._objects("overlay")}        # noqa: E731
     assert count() == {"test1 same": 2, "test1 removed": 4, "test1 new": 4}, count()
     assert [len(o.data.polygons) for o in addon._objects("overlay")] == [2, 4, 4]
     assert not addon._objects("room") and not addon._objects("portal")
     assert [(c.kind, c.element.key) for c in addon._changes(view)[1]] == [("added", "object:77")]
-    show("first", "february")
+    show("first", "1999-02-04")
     assert count() == {"test1 same": 6, "test1 removed": 0, "test1 new": 0}, count()
     places = in_scene("overlay")
     assert (places["test1 removed"] == places["test1 same"]).all(), "the first version is not at the second one's place"
@@ -362,41 +372,41 @@ def test_overlay():
     view.realm = "SPECTRAL"
     assert addon._changes(view) and (in_scene("overlay")["test1 same"] == addon._room("retail", "test1").positions["spectral"]).all()
     view.realm = "MATERIAL"
-    show("second", "february")                                                          # it was "from": they change places
-    assert (view.first, view.second) == ("retail", "february")
+    show("second", "1999-02-04")                                                          # it was "from": they change places
+    assert (view.first, view.second) == ("retail", "1999-02-04")
     assert (in_scene("overlay")["test1 same"] == addon._room("retail", "test1").positions["material"]).all()
     assert "neighbours" in refused(bpy.ops.rewr_view.neighbours).lower()
 
 
 def test_one_at_a_time():
     show("compare_view", "TOGGLE")
-    show("first", "april")
+    show("first", "1999-04-14")
     show("second", "retail")
     assert list(in_scene()) == ["test1 (retail)"]
     bpy.ops.rewr_view.step(by=1)
-    assert list(in_scene()) == ["test1 (april)"] and view.shown == "first"
+    assert list(in_scene()) == ["test1 (1999-04-14)"] and view.shown == "first"
     view.realm = "SPECTRAL"
     assert addon._changes(view)
     view.realm = "MATERIAL"
     show("mode", "LEVEL")
-    assert view.open_build == "april"                   # what was on show stays on show
+    assert view.open_build == "1999-04-14"                   # what was on show stays on show
     show("mode", "COMPARE")
-    assert (view.first, view.second, view.shown) == ("february", "april", "second"), (view.first, view.second)
+    assert (view.first, view.second, view.shown) == ("1999-02-04", "1999-04-14", "second"), (view.first, view.second)
 
 
 def test_side_by_side():
-    show("first", "february")
+    show("first", "1999-02-04")
     show("second", "retail")
     show("compare_view", "SIDE")
-    assert [(o.name, o["rewr_side"]) for o in addon._objects("room")] == [("test1 (february)", "first"), ("test1 (retail)", "second")]
+    assert [(o.name, o["rewr_side"]) for o in addon._objects("room")] == [("test1 (1999-02-04)", "first"), ("test1 (retail)", "second")]
     places = in_scene()
-    assert (places["test1 (february)"] == places["test1 (retail)"]).all()
+    assert (places["test1 (1999-02-04)"] == places["test1 (retail)"]).all()
     assert len(addon._objects("portal")) == 2
     addon._after_undo()                                 # there is no window to change here: view.py does that
 
 
 def test_go_to_a_change():
-    show("second", "april")
+    show("second", "1999-04-14")
     show("first", "retail")
     change = addon._changes(view)[1]
     assert [(c.kind, c.element.key) for c in change] == [("removed", "object:77")]
@@ -405,7 +415,7 @@ def test_go_to_a_change():
     place = np.array(change[0].element.place) * addon.SCALE
     assert np.allclose(bpy.context.scene.cursor.location, place) and np.allclose(camera()[0], place)
     assert camera()[1] <= addon.NEAR
-    show("first", "february")                           # the places are retail's: february's lamp was moved to them
+    show("first", "1999-02-04")                           # the places are retail's: february's lamp was moved to them
     bpy.ops.rewr_view.go(index=0)
     assert np.allclose(bpy.context.scene.cursor.location, place)
     assert bpy.ops.rewr_view.go(index=99) == {"CANCELLED"}
@@ -413,20 +423,20 @@ def test_go_to_a_change():
 
 def test_another_room_while_comparing():
     show("compare_view", "OVERLAY")
-    show("first", "february")
-    show("second", "july")
-    view.build = "july"
+    show("first", "1999-02-04")
+    show("second", "1999-07-14")
+    view.build = "1999-07-14"
     open_room("test2")
-    assert (view.mode, view.first, view.second) == ("COMPARE", "february", "july")
-    show("first", "february")
+    assert (view.mode, view.first, view.second) == ("COMPARE", "1999-02-04", "1999-07-14")
+    show("first", "1999-02-04")
     open_room("test1")
-    show("second", "april")
+    show("second", "1999-04-14")
     view.build = "retail"
     open_room("test2")                                  # april does not have it
-    assert (view.mode, view.first, view.second) == ("COMPARE", "february", "retail"), (view.first, view.second)
+    assert (view.mode, view.first, view.second) == ("COMPARE", "1999-02-04", "retail"), (view.first, view.second)
     view.build = "lost"
     open_room("test7")
-    assert (view.mode, view.versions) == ("LEVEL", "-february -april -july -retail lost")
+    assert (view.mode, view.versions) == ("LEVEL", "-1999-02-04 -1999-04-14 -1999-07-14 -retail lost")
     assert "Only one version" in refused(show, "mode", "COMPARE")
 
 

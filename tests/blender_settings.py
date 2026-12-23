@@ -38,6 +38,9 @@ V, E = (bpy.context.preferences.addons[m.__name__].preferences for m in (viewer,
 KEYS = (V, "game_dir"), (V, "library_dir"), (E, "game_dir"), (E, "tools_dir")
 
 
+DATES = {"february": (1999, 2, 4), "april": (1999, 4, 14), "june": (1999, 6, 18), "july": (1999, 7, 14)}
+
+
 def game(name, *exes, **discs):
     """A Rewraithed Folder: `discs` is folder -> build of its levels."""
     root = os.path.join(TMP.name, name)
@@ -45,7 +48,7 @@ def game(name, *exes, **discs):
         path = os.path.join(root, *folder.split("__"))
         os.makedirs(path)
         with open(os.path.join(path, "game.bin"), "wb") as f:
-            f.write(image({"test1": rooms.drm("test1", build=build)}))
+            f.write(image({"test1": rooms.drm("test1", build="july" if build == "june" else build)}, DATES[build]))
     for exe in exes:
         open(os.path.join(root, exe), "w").close()
     return root
@@ -66,10 +69,10 @@ def test_names_and_examples():
 
 def test_nothing_is_set():
     settings()
-    assert viewer._found() == ("Set the Rewraithed Folder", False)
+    assert viewer._found() == [("Set the Rewraithed Folder", "", "ERROR")]
     assert "Rewraithed Folder" in editor._setup_problem()
     settings(TMP.name)
-    assert "Rewraithed Editor Folder" in viewer._found()[0]
+    assert "Rewraithed Editor Folder" in viewer._found()[0][0]
 
 
 def test_set_once_for_both():
@@ -77,7 +80,8 @@ def test_set_once_for_both():
     disc = os.path.join(root, "disc", "game.bin")
     for one in ((root, EDITOR), ("", "", root, EDITOR)):
         settings(*one)
-        assert viewer._found() == ("Found: April 14 prototype, Retail", True), viewer._found()
+        assert viewer._found() == [("Apr 14, 1999", os.path.join("proto", "x", "game.bin"), "CHECKMARK"),
+                                   ("Retail", os.path.join("disc", "game.bin"), "CHECKMARK")], viewer._found()
         assert editor._setup_problem() is None and editor._disc_path() == disc, editor._setup_problem()
     other = game("other", "rewraithed.exe", disc="july")
     settings(root, EDITOR, other)
@@ -88,7 +92,7 @@ def test_a_folder_near_the_right_one():
     root = os.path.join(TMP.name, "one")
     for near in ("leveldump", "blender", "viewer", "leveldump" + os.sep):
         settings(root, os.path.join(EDITOR, near))
-        assert viewer._found()[1] and editor._tools_dir() == os.path.join(EDITOR, "leveldump"), near
+        assert viewer._found()[0][2] == "CHECKMARK" and editor._tools_dir() == os.path.join(EDITOR, "leveldump"), near
     above = os.path.join(TMP.name, "above")
     os.mkdir(above)
     for part in ("leveldump", "viewer"):
@@ -96,7 +100,7 @@ def test_a_folder_near_the_right_one():
     settings(root, above)
     assert editor._tools_dir() == os.path.join(above, "editor", "leveldump")
     settings(root, TMP.name)
-    assert not viewer._found()[1] and editor._tools_dir() == ""
+    assert viewer._found()[0][2] == "ERROR" and editor._tools_dir() == ""
 
 
 def test_the_july_disc_in_any_folder():
@@ -114,7 +118,7 @@ def test_the_july_disc_in_any_folder():
         editor.subprocess = kept
     assert started[0][-2:] == ["-cd", os.path.join(root, "proto", "july", "game.bin")], started[0]
     assert "-cd" not in started[1]
-    settings(game("april", proto__a="april"), EDITOR)
+    settings(game("june", proto__a="june"), EDITOR)              # it has July's layout, but it is another game
     assert "disc" in editor._setup_problem(), editor._setup_problem()
 
 
@@ -127,36 +131,58 @@ def index(root, *folder):
 
 def found(root):
     settings(root, EDITOR)
-    return [text for text, _ in editor._found()]
+    return editor._found()
 
 
-LOOK = "To look at them without that, use the level viewer add-on"
+def ready(name):
+    return name, "Ready to edit", "CHECKMARK"
 
 
-def test_the_level_editor_says_what_it_found():
-    root = game("many", "rewraithed.exe", disc="july", proto__february="february", proto__july="july")
+def look(name, folder):
+    return name, "Found in proto/%s. Look at it in the level viewer" % folder, "CHECKMARK"
+
+
+def test_the_level_editor_shows_each_disc():
+    root = game("many", "rewraithed.exe", disc="july", proto__february="february", proto__july="july", proto__x="june")
     index(root, "lost")
     assert found(root) == [
-        "Ready to edit: Retail, Lost Levels",
-        "Feb 4, 1999: rename proto/february to 1999-02-04, then press Load Earlier Areas in the launcher",
-        "Jul 14, 1999: rename proto/july to 1999-07-14, then press Load Earlier Areas in the launcher",
-        LOOK], found(root)
+        ready("Retail"), look("Feb 4, 1999", "february"), look("Jun 18, 1999", "x"), look("Jul 14, 1999", "july"),
+        ready("Lost Levels"),
+        ("", "To edit a prototype, press Load Earlier Areas in the launcher", "INFO"),
+        ("", "First rename its folder: february to 1999-02-04, x to 1999-06-18, july to 1999-07-14", "BLANK1")], found(root)
 
 
 def test_a_prototype_in_a_folder_with_its_date():
-    root = game("dated", "rewraithed.exe", **{"disc": "july", "proto__1999-04-14": "april"})
-    assert found(root) == ["Ready to edit: Retail", "Apr 14, 1999: press Load Earlier Areas in the launcher", LOOK], found(root)
-    index(root, "proto", "1999-04-14", "areas")
-    assert found(root) == ["Ready to edit: Retail, Apr 14, 1999"], found(root)
+    root = game("dated", "rewraithed.exe", **{"disc": "july", "proto__1999-06-18": "june"})
+    assert found(root) == [ready("Retail"), look("Jun 18, 1999", "1999-06-18"),
+                           ("", "To edit a prototype, press Load Earlier Areas in the launcher", "INFO")], found(root)
+    index(root, "proto", "1999-06-18", "areas")
+    assert found(root) == [ready("Retail"), ready("Jun 18, 1999")], found(root)
 
 
 def test_nothing_to_say_about_other_discs():
     root = game("plain", "rewraithed.exe", disc="july")
-    assert found(root) == ["Ready to edit: Retail"]
+    assert found(root) == [ready("Retail")]
     root = game("only_july", "rewraithed-jly14.exe", proto__july="july")        # it is the game itself: ready
-    assert found(root) == ["Ready to edit: July 14 game"], found(root)
+    assert found(root) == [ready("July 14 game")], found(root)
     root = game("no_program", disc="july", proto__february="february")
-    assert found(root) == [editor._setup_problem()] and "rewraithed.exe" in found(root)[0]
+    assert found(root) == [(editor._setup_problem(), "", "ERROR")] and "rewraithed.exe" in found(root)[0][0]
+
+
+def test_a_disc_without_a_folder():
+    root = game("loose", "rewraithed.exe", disc="july", proto="april")
+    assert [text for _, text, _ in found(root)] == [
+        "Ready to edit", "Found in proto. Look at it in the level viewer", "To edit a prototype, press Load Earlier Areas in the launcher",
+        "First put each disc in a folder of its own, with its date as the name (1999-02-04)"], found(root)
+
+
+def test_a_disc_that_cannot_be_read():
+    root = game("broken", disc="july")
+    os.makedirs(os.path.join(root, "proto", "bad"))
+    with open(os.path.join(root, "proto", "bad", "game.bin"), "wb") as f:
+        f.write(b"no disc")
+    settings(root, EDITOR)
+    assert viewer._found()[1:] == [("bad", "The viewer cannot read this disc", "ERROR")], viewer._found()
 
 
 failed = 0

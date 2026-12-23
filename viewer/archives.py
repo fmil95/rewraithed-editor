@@ -97,6 +97,19 @@ def open_disc(image):
     return Directories(image)
 
 
+def disc_date(image):
+    """The date "yyyy-mm-dd" that a disc's folder has for its BIGFILE.DAT, or None: the day when the build was made."""
+    cd = disc.CdImage(image)
+    try:
+        lba, size = struct.unpack_from("<I4xI", cd.read_sectors(16, 1), 156 + 2)        # the disc's own folder
+        folder = cd.read(lba, 0, size)
+    finally:
+        cd.f.close()
+    at = folder.find(b"BIGFILE.DAT") - 15           # in a record: the date is 15 bytes before the name
+    year, month, day = folder[at:at + 3] if at >= 0 else (0, 0, 0)
+    return "%d-%02d-%02d" % (1900 + year, month, day) if 90 <= year < 200 and 1 <= month <= 12 and 1 <= day <= 31 else None
+
+
 def open_remaster(folder):
     """The Remaster's BIGFILE.DAT."""
     f = open(os.path.join(folder, "BIGFILE.DAT"), "rb")
