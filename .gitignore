@@ -1,6 +1,25 @@
 __pycache__/
 *.pyc
 /out/
+# the game's data, and anything made from it: never in this repository
 *.obj
 *.mtl
+*.json
 *.drm
+*.crm
+*.pcm
+*.PCM
+*.snf
+*.smf
+*.wav
+*.png
+*.jpg
+*.dds
+*.DDS
+*.glb
+*.gltf
+*.fbx
+*.blend
+*.blend1
+*.bin
+*.img
