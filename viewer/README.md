@@ -39,6 +39,7 @@ room.uv(), room.atlas.image                             # their UVs, and the pic
 | file | what it does |
 |---|---|
 | `sources.py` | finds your builds, their units and files |
+| `areas.py` | sorts rooms into the areas of the game |
 | `archives.py` | reads files from a `BIGFILE.DAT`, and the Remaster's texture pages |
 | `layouts.py` | puts February and April levels into July's layout |
 | `signals.py` | reads lists of signals, with each build's own numbers |

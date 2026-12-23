@@ -2,7 +2,8 @@
 
 Opens a room of any build that is in the game folder, in both realms, with its
 doorways and the places of its objects, and joins the rooms behind the doorways
-to it ("Viewer" tab of the 3D view's sidebar, N key). It never writes a file.
+to it ("Viewer" tab of the 3D view's sidebar, N key). The "Maps" tab has every
+room, by area. It never writes a file.
 
 The bar above the 3D view has the other builds of the room. Level shows one of
 them, Page Up and Page Down go to the next. Compare shows two: one at a time,
@@ -109,6 +110,7 @@ class ViewError(Exception):
 
 # open builds, rooms that were read, and what is not the same in two of them, by game folder and names
 _BUILDS, _ROOMS, _COMPARED = {}, {}, {}
+_MAPS = {}          # (game folder, build) -> (its units, why there are none), for the Maps tab
 
 
 def _remaster_dir():
@@ -179,7 +181,7 @@ def _have(versions):
 def _forget():
     for b in _BUILDS.values():
         b.close()
-    for known in (_BUILDS, _ROOMS, _COMPARED, _ITEMS, _UNSUPPORTED):
+    for known in (_BUILDS, _ROOMS, _COMPARED, _MAPS, _ITEMS, _UNSUPPORTED):
         known.clear()
 
 
@@ -706,13 +708,17 @@ class REWR_VIEW_OT_open(bpy.types.Operator):
     bl_description = "Show this room in place of what the viewer shows now"
     bl_options = {"UNDO"}
 
+    unit: StringProperty(options={"SKIP_SAVE"})         # empty: the one in the box
+
     def execute(self, context):
         view = context.scene.rewr_viewer
         try:
-            room = _open(context, view.build, view.unit.strip().lower())
+            room = _open(context, view.build, self.unit or view.unit.strip().lower())
         except ViewError as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
+        view.unit = room.unit
+        _pick_in_editor(context.scene, view.build, room.unit)
         for p in room.problems:
             self.report({"WARNING"}, "%s: %s" % (room.unit, p))
         return {"FINISHED"}
@@ -900,6 +906,43 @@ def _unit_names(self, context, text):
         return []
 
 
+def _maps(view):
+    """(areas.groups() of the build that is picked, why there are none). For draw(): the list is read later, once."""
+    known = _MAPS.get((_game_dir(), view.build))
+    if known is None:
+        if not bpy.app.background and not bpy.app.timers.is_registered(_read_maps):
+            bpy.app.timers.register(_read_maps, first_interval=0.05)
+        return [], "Reading the list..."
+    units, problem = known
+    return (_library("areas").groups(units, view.map_search) if units else []), problem
+
+
+def _read_maps():
+    build = bpy.context.scene.rewr_viewer.build
+    try:
+        _MAPS[_game_dir(), build] = _build(build).units(), ""
+    except (ViewError, OSError) as e:
+        _MAPS[_game_dir(), build] = [], str(e)
+    for window in bpy.context.window_manager.windows:
+        for area in window.screen.areas:
+            if area.type == "VIEW_3D":
+                area.tag_redraw()
+
+
+def _next_rooms(view):
+    """The rooms behind the doorways of the room on show, if it is in memory."""
+    room = _ROOMS.get((_game_dir(), view.open_build, view.open_unit))
+    units = {p.dest_unit.lower() for p in room.portals} if room else set()
+    return sorted(units - {"", view.open_unit, _library("scene").WARP_GATE}, key=lambda u: (len(u), u)) if units else []
+
+
+def _pick_in_editor(scene, build, unit):
+    """The level editor's unit box gets the room too, if the editor is on the same version of the game and has it."""
+    version = {"retail": "MAIN", "lost": "LOST"}.get(build, build)
+    if getattr(scene, "rewr_version", None) == version and unit in scene.rewr_units:
+        scene.rewr_unit = unit
+
+
 def _changes(view):
     """(compare.Faces, [compare.Change]) of the two versions on show if they are in memory. For draw(): reads no file."""
     return _COMPARED.get((_game_dir(), view.open_unit, view.first, view.second, view.realm.lower()))
@@ -920,6 +963,8 @@ def _realm_update(self, context):
 class RewraithedView(bpy.types.PropertyGroup):
     build: EnumProperty(name="Build", items=_build_items, description="Whose rooms to look at")
     unit: StringProperty(name="Room", default="city9", search=_unit_names)
+    map_search: StringProperty(name="Search", options={"TEXTEDIT_UPDATE"},
+                               description="Part of a room's name or of its area's, for example mrlock or Morlock")
     realm: EnumProperty(name="Realm", items=[("MATERIAL", "Material", ""), ("SPECTRAL", "Spectral", "")],
                         update=_realm_update)
     show_portal: BoolProperty(name="Doorways", default=True, update=lambda self, c: _set_kinds(self))
@@ -1067,6 +1112,54 @@ class REWR_VIEW_PT_panel(bpy.types.Panel):
                     line.label(text=text, icon="BLANK1")
 
 
+class REWR_VIEW_PT_maps(bpy.types.Panel):
+    """Every room of a version of the game, by area. A click opens it."""
+    bl_label = "Maps"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Maps"
+
+    def draw(self, context):
+        layout, view = self.layout, context.scene.rewr_viewer
+        if not _game_dir():
+            layout.label(text="Set the Rewraithed Folder in the preferences", icon="ERROR")
+            return
+        layout.prop(view, "build", text="")
+        layout.prop(view, "map_search", text="", icon="VIEWZOOM", placeholder="Search: mrlock, Morlock, city9")
+        try:
+            groups, problem = _maps(view)
+            near = _next_rooms(view)
+        except ViewError as e:
+            groups, near, problem = [], [], str(e)
+        if near:
+            layout.label(text="Next to %s" % view.open_unit, icon=KINDS["portal"][3])
+            self.rooms(layout, view, near)
+        if problem or not groups:
+            layout.label(text=problem or "No room has this name", icon="INFO")
+        for name, codes in groups:
+            count = sum(len(units) for _, units in codes)
+            title = name        # more than two codes do not fit
+            if name not in (codes[0][0], _library("areas").OTHER) and len(codes) < 3:
+                title += " (%s)" % ", ".join(code for code, _ in codes)
+            if view.map_search.strip():             # what a person looks for is not behind another click
+                layout.label(text=title)
+                body = layout
+            else:
+                header, body = layout.panel("rewr_maps_" + name, default_closed=True)
+                header.label(text=title)
+                right = header.row()
+                right.alignment = "RIGHT"
+                right.label(text=str(count))
+            if body:
+                for _, units in [("", [u for _, units in codes for u in units])] if name == _library("areas").OTHER else codes:
+                    self.rooms(body, view, units)
+
+    def rooms(self, layout, view, units):
+        grid = layout.grid_flow(row_major=True, columns=3, even_columns=True, align=True)
+        for unit in units:
+            grid.operator("rewr_view.open", text=unit, depress=unit == view.open_unit).unit = unit
+
+
 def _button(layout, what, value, text, on):
     o = layout.operator("rewr_view.show", text=text, depress=on)
     o.what, o.value = what, value
@@ -1123,7 +1216,7 @@ def _bar(self, context):
 
 
 CLASSES = (RewraithedView, RewraithedViewPreferences, REWR_VIEW_OT_open, REWR_VIEW_OT_neighbours, REWR_VIEW_OT_reload,
-           REWR_VIEW_OT_show, REWR_VIEW_OT_step, REWR_VIEW_OT_go, REWR_VIEW_MT_first, REWR_VIEW_MT_second, REWR_VIEW_PT_panel)
+           REWR_VIEW_OT_show, REWR_VIEW_OT_step, REWR_VIEW_OT_go, REWR_VIEW_MT_first, REWR_VIEW_MT_second, REWR_VIEW_PT_panel, REWR_VIEW_PT_maps)
 HANDLERS = (("undo_post", _after_undo), ("redo_post", _after_undo), ("load_post", _after_load))
 _ADDED = {}         # what else Blender has from this add-on: its keys and its drawing in the 3D view
 
@@ -1147,6 +1240,8 @@ def register():
 
 
 def unregister():
+    if bpy.app.timers.is_registered(_read_maps):
+        bpy.app.timers.unregister(_read_maps)
     if _SIDE["main"]:
         _steps(_leave_local_views, _close_view)
     for km, item in _ADDED.pop("keys", ()):

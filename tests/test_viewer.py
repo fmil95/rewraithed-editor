@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 
 import rooms  # noqa: E402
-from viewer import archives, atlas, compare, elements, layouts, scene, signals, sources  # noqa: E402
+from viewer import archives, areas, atlas, compare, elements, layouts, scene, signals, sources  # noqa: E402
 import disc  # noqa: E402
 import drm  # noqa: E402
 import textures  # noqa: E402
@@ -432,6 +432,37 @@ class Sources(unittest.TestCase):
         self.assertIsNone(retail.digest("test3"))
         self.assertIsNone(lost.digest("test1"))             # it would read the disc's
         self.assertIsNotNone(lost.digest("test3"))
+
+
+class Areas(unittest.TestCase):
+    """The rooms are invented: no disc has these numbers."""
+
+    UNITS = ["city209", "city1010", "mrlock202", "mrlock1014", "out201", "push201", "push202", "skinnr201", "htotun201", "sunrm201", "zebra201"]
+
+    def test_rooms_by_area(self):
+        want = [("City", [("city", ["city209", "city1010"])]), ("Morlock", [("mrlock", ["mrlock202", "mrlock1014"])]),
+                ("Skinner", [("out", ["out201"]), ("skinnr", ["skinnr201"])]),          # one area with two codes
+                ("Sunlight Glyph", [("sunrm", ["sunrm201"])]),
+                ("push", [("push", ["push201", "push202"])]),                           # no name is known: its code
+                (areas.OTHER, [("htotun", ["htotun201"]), ("zebra", ["zebra201"])])]    # single rooms without a name
+        self.assertEqual(areas.groups(self.UNITS), want)
+        self.assertEqual(sorted(u for _, codes in want for _, units in codes for u in units), sorted(self.UNITS))   # each one once
+        self.assertEqual(areas.groups([]), [])
+
+    def test_search(self):
+        def found(text):
+            return [u for _, codes in areas.groups(self.UNITS, text) for _, units in codes for u in units]
+        self.assertEqual(found("mrlock"), ["mrlock202", "mrlock1014"])
+        self.assertEqual(found("  MORLOCK "), ["mrlock202", "mrlock1014"])      # the area's name finds all its rooms
+        self.assertEqual(found("skinner"), ["out201", "skinnr201"])
+        self.assertEqual(found("city1"), ["city1010"])
+        self.assertEqual(found("02"), ["mrlock202", "push202"])
+        self.assertEqual(found("nothing"), [])
+        self.assertEqual(found(""), found("  "))
+
+    def test_a_search_does_not_move_a_room(self):
+        # push202 alone is not a single room: it stays in its area
+        self.assertEqual(areas.groups(self.UNITS, "push202"), [("push", [("push", ["push202"])])])
 
 
 class Remaster(unittest.TestCase):

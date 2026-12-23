@@ -47,10 +47,12 @@ Rewraithed/
 
 ## The viewer
 
-1. Put the mouse over the 3D view, press **N** and click the **Viewer** tab.
-2. Pick a version and a room, for example **Retail** and `city9`. Press **Open**.
-   Blue shapes are doorways. Red marks are objects.
-3. Look around:
+1. Put the mouse over the 3D view, press **N** and click the **Maps** tab.
+2. Pick a version of the game, open an area and click a room. For example **Retail**, **Morlock**, `mrlock2`.
+   * The search box finds rooms by name or area: `mrlock`, `Morlock`, `city9`.
+   * **Next to** has the rooms behind the doorways, so you can walk through the game room by room.
+   * The level editor's unit box gets the same room, if the editor is on the same version.
+3. Look around, in the **Viewer** tab. Blue shapes are doorways. Red marks are objects.
    * **Material / Spectral** switches the realm.
    * **Load Neighbours** adds the nearest rooms.
    * The bar above the 3D view switches the version. **Page Up** and **Page Down** do the same.
@@ -75,7 +77,7 @@ The next time the game loads the room, it shows your version.
 1. Press **N** in the 3D view and click the **Rewraithed** tab.
 2. Pick a **Game Version**: **Retail**, the **Lost Levels** or a prototype.
    First use the launcher's *Load Lost Levels* or *Load Earlier Areas* to add those two.
-3. Pick a unit and press **Open**. If you edited it before, your version opens.
+3. Pick a unit, here or in the **Maps** tab, and press **Open**. If you edited it before, your version opens.
 
 **Open** discards changes that you did not save.
 

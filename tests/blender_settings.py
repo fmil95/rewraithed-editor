@@ -169,6 +169,30 @@ def test_nothing_to_say_about_other_discs():
     assert found(root) == [(editor._setup_problem(), "", "ERROR")] and "rewraithed.exe" in found(root)[0][0]
 
 
+def test_a_map_is_picked_for_the_level_editor_too():
+    root = game("both", "rewraithed.exe", disc="july")
+    settings(root, EDITOR)
+    s = bpy.context.scene
+    s.rewr_viewer.build = "retail"
+    s.rewr_units.clear()
+    for unit in ("city9", "test1"):
+        s.rewr_units.add().name = unit
+    s.rewr_unit = "city9"
+    bpy.ops.rewr_view.open(unit="test1")
+    assert s.rewr_unit == "test1"
+    s.rewr_units.remove(1)
+    s.rewr_unit = "city9"
+    bpy.ops.rewr_view.open(unit="test1")
+    assert s.rewr_unit == "city9", "the level editor does not have that room"
+    index(root, "proto", "1999-06-18", "areas")
+    s.rewr_version = "1999-06-18"                       # it is on another version of the game
+    s.rewr_units.add().name = "test1"
+    s.rewr_unit = "city9"
+    bpy.ops.rewr_view.open(unit="test1")
+    assert s.rewr_unit == "city9"
+    s.rewr_version = "MAIN"
+
+
 def test_a_disc_without_a_folder():
     root = game("loose", "rewraithed.exe", disc="july", proto="april")
     assert [text for _, text, _ in found(root)] == [

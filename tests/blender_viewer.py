@@ -39,6 +39,7 @@ add_unit("test3", door=1, to="test2,5", at=(0, 0, 70))
 add_unit("test4", door=1, to="test8,1")
 add_unit("test5", door=1, to="test6,1", intros=())
 add_unit("test6", door=1, to="test5,1")
+add_unit("test9", to="test12,1", more=[(5, "test8,1", (0, 0, 0)), (6, "warpgate,1", (0, 0, 0)), (7, "test9,2", (0, 0, 0))])
 open(os.path.join(GAME.name, "lost", "index.txt"), "w").close()
 
 spec = importlib.util.spec_from_file_location("rewraithed_viewer", os.path.join(EDITOR, "blender", "rewraithed_viewer.py"))
@@ -112,6 +113,12 @@ def test_realm():
     assert not moved[:6].any() and (moved[6:] == (0, 0, -15)).all(), moved
     view.realm = "MATERIAL"
     assert (points() == room.positions["material"]).all() and (points("object") == lamp).all()
+
+
+def test_the_rooms_behind_the_doorways():
+    open_room("test9")
+    assert addon._next_rooms(view) == ["test8", "test12"], addon._next_rooms(view)
+    open_room("test1")
 
 
 def test_undo():
@@ -454,6 +461,50 @@ def test_nothing_of_a_comparison_is_left_over():
              if d.name.startswith("test") and "(lost)" not in d.name]       # those are of the tests before
     assert sorted(names) == sorted(["test1 (retail)"] * 2 + ["test1 (retail) portal", "test1 (retail) object"]), names
     assert not [m for m in bpy.data.materials if m.name.endswith("faces")]
+
+
+# --- the Maps tab ---
+
+def maps():
+    """What the tab lists: [(area, [rooms])]."""
+    groups, problem = addon._maps(view)
+    assert problem == "", problem
+    return [(name, [u for _, units in codes for u in units]) for name, codes in groups]
+
+
+def test_the_list_of_maps():
+    addon._forget()
+    view.build, view.map_search = "retail", ""
+    assert addon._maps(view) == ([], "Reading the list...")         # draw() must not read a disc
+    addon._read_maps()
+    assert maps() == [("test", ["test1", "test2"])], maps()
+    view.build = "lost"
+    assert addon._maps(view)[1] == "Reading the list..."            # each version has its own
+    addon._read_maps()
+    assert maps() == [("Other rooms", ["test7"])], maps()
+    view.build, view.map_search = "retail", "t2"
+    assert maps() == [("test", ["test2"])]
+    view.map_search = ""
+
+
+def test_open_from_the_list():
+    assert bpy.ops.rewr_view.open(unit="test2") == {"FINISHED"}
+    assert (view.unit, view.open_unit, view.open_build) == ("test2", "test2", "retail")
+    assert addon._next_rooms(view) == ["test1"]
+    open_room("test1")
+    assert addon._next_rooms(view) == ["test2"]
+    assert "test9" in refused(bpy.ops.rewr_view.open, unit="test9")
+    assert (view.unit, view.open_unit) == ("test1", "test1"), "a room that is not there took the place of the open one"
+
+
+def test_a_list_that_cannot_be_read():
+    game, os.environ["REWRAITHED_GAME"] = os.environ["REWRAITHED_GAME"], GAME.name + "/nowhere"
+    addon._forget()
+    addon._maps(view)
+    addon._read_maps()
+    assert "retail" in addon._maps(view)[1] and addon._maps(view)[0] == []
+    os.environ["REWRAITHED_GAME"] = game
+    addon._forget()
 
 
 failed = 0
