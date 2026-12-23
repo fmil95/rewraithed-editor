@@ -16,10 +16,19 @@ game folder and its tools by itself; its Blender settings stay in
 `editor/blender/portable`, apart from any Blender you have installed.
 
 It is built by `tools/make_editor.ps1` in the rewraithed repository, from Blender's
-official zip, the add-on, the application template in `app_template/rewraithed` and
-`editor/leveldump`.
+official zip, the add-ons, the application template in `app_template/rewraithed`,
+`editor/leveldump` and `editor/viewer`.
 
 To use your own Blender instead, set it up as below.
+
+## The viewer
+
+The **Viewer** tab, next to **Rewraithed** in the sidebar, is a second add-on
+(`rewraithed_viewer.py`) for looking around. It never writes a file. Pick a build and
+a room and press **Open**. **Material / Spectral** switches the realm, **Doorways** and
+**Objects** show where the room leads and what stands in it, and **Load Neighbours**
+joins the rooms behind the doorways, as many as you ask for. It has its own **Game
+folder** setting, and uses the level editor's when that is empty.
 
 ## Setting it up (once)
 
