@@ -19,6 +19,7 @@ import textures
 
 from . import atlas as atl
 from . import elements as elem
+from . import layouts
 from .sources import BuildError
 
 REALMS = ("material", "spectral")
@@ -76,15 +77,18 @@ def _colours(level):
     return {"material": material, "spectral": np.stack([(c & 31) << 3, (c >> 2) & 0xF8, (c >> 7) & 0xF8], 1).astype("u1")}
 
 
-def from_files(unit, build, drm, crm=None):
-    """The Room of a unit's .drm and .crm."""
+def from_files(unit, build, drm, crm=None, pages=None):
+    """The Room of a unit's .drm, with textures from its .crm or from the Remaster's `pages` (archives.Pages)."""
     try:
-        return _room(unit, build, lvl.parse_level(drm), crm)
+        source = layouts.read(drm, crm)
+        level = lvl.parse_level(source.data)
+        texels = atl.from_pages(pages) if pages else atl.from_memory(level, crm) if crm is not None else None
+        return _room(unit, build, level, source, texels)
     except elem.BROKEN + (TypeError, RecursionError) as e:     # TypeError: a pointer that must be there is NULL
         raise RoomError("%s (%s) cannot be read: %s" % (unit, build, e)) from e
 
 
-def _room(unit, build, level, crm):
+def _room(unit, build, level, source, texels):
     t, problems = level.terrain, []
     owner, _ = analyze.face_coverage(level, [analyze.walk(tree) for tree in t.trees])
     offsets = [t.trees[o].globalOffset if o is not None else (0, 0, 0) for o in owner]
@@ -115,10 +119,10 @@ def _room(unit, build, level, crm):
     colours = _colours(level)
 
     atlas = None
-    if crm is None:
+    if texels is None:
         problems.append("no .crm: the room has no textures")
     elif pages:
-        atlas = atl.build(atl.video_memory(level, crm), pages, corners, texture)
+        atlas = atl.build(texels, pages, corners, texture, problems)
     return Room(
         unit, build, level,
         {r: np.array(stored[r], int).reshape(-1, 3)[vertex] + offset for r in REALMS},
@@ -127,7 +131,7 @@ def _room(unit, build, level, crm):
         np.array([-1 if owner[i] is None else owner[i] for i in kept], int),
         corners, texture, pages, atlas,
         [Group(tree.index, tree.ID, tree.flags & 0xFFFF, tuple(tree.globalOffset)) for tree in t.trees],
-        t.portals, elem.read(level, offsets, problems), problems)
+        t.portals, elem.read(level, offsets, source, problems), problems)
 
 
 def load_room(build, unit):
@@ -137,7 +141,7 @@ def load_room(build, unit):
         crm = build.read_unit(unit, "crm")
     except BuildError:
         crm = None
-    return from_files(unit, build.name, drm, crm)
+    return from_files(unit, build.name, drm, crm, build.pages)
 
 
 def step(room, other):

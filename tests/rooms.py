@@ -4,6 +4,9 @@ Two groups: "floor", a square of two faces with three more textured faces on
 its corners, and "lift" (ID 5), one face that is stored moved by LIFT and
 shares two vertices with the floor. A third group (ID -1) has the trigger
 faces of one doorway. Pages: 4-, 8- and 16-bit.
+
+drm() writes the same room in the layout of three builds. The offsets are here
+a second time, and not taken from viewer/layouts.py: that is what is tested.
 """
 
 import struct
@@ -79,61 +82,126 @@ class Image:
         return head.ljust((n + 512) // 512 * 2048, b"\0") + bytes(self.body)
 
 
+class July:
+    level, version, version_at, name, numbers, block, signals = 0x188, 0x3C20413B, 0xF0, 0x98, 0x78, 0x9C, 0xD0
+    stream_id = 0xF8
+    terrain = 0x54
+    fields = {"morph": 0x3C, "colours": 0x40, "trees": 0x44, "tree": 0x48, "signals": 0x50}
+    texture, intro = 12, 0x4C
+    lost = ()                       # signals that July does not have: (kind, words)
+    stream, end = 18, 15
+
+
+class April(July):
+    level, version, version_at, signals, stream_id = 0x178, 0x3C204137, 0xE8, 0xD0, 0xF0
+    terrain = 0x5C
+    fields = {"morph": 0x44, "colours": 0x48, "trees": 0x4C, "tree": 0x50, "signals": 0x58}
+    lost = ((67, 1), (70, 0), (79, 3), (0, 1))
+    stream, end = 78, 60
+
+
+class February(April):
+    level, version, version_at, name, numbers, block, signals = 0x170, 0x3C204129, 0xE0, 0x90, 0x70, None, 0xC8
+    stream_id = 0xE8
+    texture, intro = 16, 0x50
+    lost = ((67, 2), (69, 1), (70, 1), (34, 0))
+
+
+BUILDS = {"july": July, "april": April, "february": February}
+
+
 def _name(text):
     return text.encode().ljust(16, b"\0")
 
 
 def crm():
     rows = texels()
-    return bytes(36) + b"".join(struct.pack("<%dH" % len(r), *r) for r in rows)
+    return bytes(20) + struct.pack("<4i", *BLOCK) + b"".join(struct.pack("<%dH" % len(r), *r) for r in rows)
 
 
-def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=(), intros=INTROS):
+def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=(), intros=INTROS, build="july",
+        move=(0, 0, 0), vertices=None, faces=FACES, textures=TEXTURES, short=0):
     """The room's level file. `at`: how far its doorway is moved. `more`: doorways
-    without trigger faces, (door, to, at)."""
-    f = Image(0x188)
+    without trigger faces, (door, to, at). `move`: how far all of it is moved.
+    `short`: bytes that are missing at the end of the Level."""
+    b = BUILDS[build]
+    f = Image(b.level - short)
     pack = lambda fmt, *v: struct.pack("<" + fmt, *v)       # noqa: E731
-    terrain = f.add(bytes(0x54))
+    away = lambda p: tuple(a + b for a, b in zip(p, move))  # noqa: E731
+    terrain = f.add(bytes(b.terrain))
+    struct.pack_into("<i", f.body, terrain, 0x7777)
     f.point(0, terrain)
-    f.point(0x98, f.add(_name(name)))
-    struct.pack_into("<hhhh", f.body, 0x9C, *BLOCK)
-    struct.pack_into("<i", f.body, 0xF8, 1234)
+    f.point(b.name, f.add(_name(name)))
+    if b.block is not None:
+        struct.pack_into("<hhhh", f.body, b.block, *BLOCK)
+    struct.pack_into("<I", f.body, b.version_at, b.version)
+    struct.pack_into("<i", f.body, b.stream_id, 1234)
+    for field in (0x2C, 0x3C, 0x40) if b.terrain > July.terrain else ():
+        f.point(terrain + field, terrain)                   # what July's Terrain does not have
 
     def block(field, data):
         f.point(terrain + field, f.add(data))
         return struct.unpack_from("<I", f.body, terrain + field)[0]
 
-    moved = [tuple(a + b for a, b in zip(v, at)) if i > 4 else v for i, v in enumerate(VERTICES)]
+    places = vertices or VERTICES
+    moved = [away(tuple(a + b for a, b in zip(v, at)) if i > 4 else v) for i, v in enumerate(places)]
     block(0x1C, b"".join(pack("hhhHBBBB", *v, 0, *c, 0) for v, c in zip(moved, COLOURS)))
-    block(0x50, pack("ihhiii", 1, door, 0, 18, door, 99) + _name(to) + pack("i", 15))
-    faces = block(0x20, b"".join(pack("HHHBbHH", a, b, c, 0x44 if t == "door" else 0, 0, 0,
-                                      0 if t == "door" else t if t == NO_TEXTURE else 12 * t)
-                                 for a, b, c, t in FACES))
-    start = block(0x34, b"".join(pack("BBHBBHBBH", *t) for t in TEXTURES))
-    f.point(terrain + 0x38, start + 12 * len(TEXTURES))
-    block(0x0C, b"".join(_name(n) + pack("ii4h4hiI", num, uid, 0, 0, turn, 0, *p, 640, 0, flags).ljust(0x30, b"\0") +
-                         pack("6h", 0, 0, *sp, 0) for n, num, uid, p, turn, sp, flags in intros))
+    other = b"".join(pack("i", kind) + pack("i", 60) * words for kind, words in b.lost)      # 60: as if it was an end mark
+    lists = (pack("ihh", 1 + len(b.lost), door, 0) + other + pack("iii", b.stream, door, 99) + _name(to) + pack("i", b.end) +
+             pack("ihhi", 0, 0, 0, b.end))
+    f.point(b.signals, block(b.fields["signals"], lists))
+    f.point(b.signals + 4, f.add(b""))
+    face_list = block(0x20, b"".join(pack("HHHBbHH", i, j, k, 0x44 if t == "door" else 0, 0, 0,
+                                          0 if t == "door" else t if t == NO_TEXTURE else b.texture * t)
+                                     for i, j, k, t in faces))
+    start = block(0x34, b"".join(pack("BBHBBHBBH", *t).ljust(b.texture, b"\x77") for t in textures))
+    f.point(terrain + 0x38, start + b.texture * len(textures))
+    link = b.intro - July.intro
+    block(0x0C, b"".join(_name(n) + pack("ii", num, uid) + b"\x77" * link +
+                         (pack("4h4hiI", 0, 0, turn, 0, *away(p), 640, 0, flags).ljust(0x28, b"\0") + pack("6h", 0, 0, *sp, 0))
+                         for n, num, uid, p, turn, sp, flags in intros))
 
     def doorway(number, to, at):
-        corners = [tuple(a + b for a, b in zip(c, at)) for tri in QUAD for c in tri]
+        corners = [away(tuple(a + b for a, b in zip(c, at))) for tri in QUAD for c in tri]
         lo, hi = (tuple(g(c) for c in zip(*corners)) for g in (min, max))
         return (_name(to) + pack("ii", number, 99) + pack("4h4hi", *lo, 0x12, *hi, 0, 0) +
                 b"".join(pack("4h", *c, 0) for c in corners))
 
     doors = [(door, to, at)] * record + list(more)
     block(0x30, pack("i", len(doors)) + b"".join(doorway(*x) for x in doors))
-    block(0x3C, b"".join(pack("7h", *d, i, *VERTICES[i]) for i, d in MORPH.items()) + pack("7h", 0, 0, 0, -1, 0, 0, 0))
-    block(0x40, pack("%dH" % len(SPECTRAL), *SPECTRAL))
-    trees = block(0x48, bytes(0x24 * len(TREES)))
+    block(b.fields["morph"], b"".join(pack("7h", *d, i, *moved[i]) for i, d in MORPH.items()) + pack("7h", 0, 0, 0, -1, 0, 0, 0))
+    block(b.fields["colours"], pack("%dH" % len(SPECTRAL), *SPECTRAL))
+    trees = block(b.fields["tree"], bytes(0x24 * len(TREES)))
     for i, (first, count, number, offset) in enumerate(TREES):
         leaf = f.add(bytes(0x30))
-        f.point(leaf + 8, faces + 12 * first)
+        f.point(leaf + 8, face_list + 12 * first)
         struct.pack_into("<hh", f.body, leaf + 12, count, 2)
         o = trees + 0x24 * i
         for k, to_ in ((0, leaf), (4, leaf), (8, leaf + 0x30)):
             f.point(o + k, to_)
         struct.pack_into("<hhhhhhhh", f.body, o + 12, *offset, 0, 0, 0, 0, number)
-    for field, n in ((0x08, len(intros)), (0x10, len(VERTICES)), (0x14, len(FACES)), (0x44, len(TREES))):
+    for field, n in ((0x08, len(intros)), (0x10, len(places)), (0x14, len(faces)), (b.fields["trees"], len(TREES))):
         struct.pack_into("<i", f.body, terrain + field, n)
-    struct.pack_into("<i", f.body, 0x78, len(intros))
+    struct.pack_into("<i", f.body, b.numbers, len(intros))
     return f.file()
+
+
+# --- an invented Remaster -----------------------------------------------------
+
+PAGES = {"TEXTURES.BIG": 12, "MOVIES.BIG": 4, "BONUS.BIG": 3}      # pages in each file
+
+
+def texel(file, page, u, v):
+    """The colour of a texel in a page file, red in the high bits: file, page and place."""
+    return 0 if u == v == 1 else 0x8000 | list(PAGES).index(file) << 13 | page << 8 | (u * 3 + v) & 0xFF
+
+
+def pages(file):
+    """A page file: a head with the count, then the pages."""
+    out = [struct.pack("<HH", 7, PAGES[file]).ljust(4096, b"\0")]
+    for p in range(PAGES[file]):
+        first = [texel(file, p, u, 0) for u in range(256)]         # texel() goes up by one with each row
+        rows = [[c & 0xFF00 | (c + v) & 0xFF for c in first] for v in range(256)]
+        rows[1][1] = 0
+        out.append(b"".join(struct.pack("<256H", *r) for r in rows))
+    return b"".join(out)

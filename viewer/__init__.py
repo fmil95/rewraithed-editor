@@ -1,6 +1,9 @@
 """Read the game's rooms for a viewer: no Blender in here, and nothing is written.
 
     sources   a build of the game -> its files by game path
+    archives  the files in its BIGFILE.DAT
+    layouts   levels of the prototypes in July's layout
+    signals   lists of signals, with each build's own numbers
     atlas     a room's texture pages in one picture
     scene     one room as arrays, and rooms joined through their doorways
     elements  what is in a room (doorways, objects), each with its links

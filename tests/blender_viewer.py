@@ -21,6 +21,7 @@ import rooms  # noqa: E402
 
 GAME = tempfile.TemporaryDirectory()
 os.environ["REWRAITHED_GAME"] = GAME.name
+os.environ["REWRAITHED_REMASTER"] = GAME.name       # not the one that Steam has
 
 
 def add_unit(unit, **kw):

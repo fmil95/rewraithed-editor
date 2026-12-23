@@ -4,7 +4,8 @@
     python -m viewer units --build july --game <game folder>
     python -m viewer room city9 --build retail --game <game folder>
 
-Without --game: the folder in REWRAITHED_GAME, else the current one.
+Without --game: the folder in REWRAITHED_GAME, else the current one. The
+Remaster is found in Steam's libraries, or in the folder in REWRAITHED_REMASTER.
 """
 
 import argparse
@@ -43,6 +44,8 @@ def main(argv=None):
     try:
         if args.what == "builds":
             print("\n".join(sources.builds(args.game)))
+            for folder in sources.unsupported(args.game):
+                print("proto/%s: this build is not supported" % folder, file=sys.stderr)
             return 0
         build = sources.open_build(args.build, args.game)
         if args.what == "units":

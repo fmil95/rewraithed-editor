@@ -4,8 +4,12 @@ A face names a texture page, a palette and three texels (leveldump/textures.py).
 Blender draws a room fastest with one material, so the part of each page that
 the faces use, seen through its palette, gets a place in one picture. Texel
 colours are those of textures.page_image.
+
+build() gets the texels from a function (tpage, clut, box) -> RGBA bytes:
+from_memory() for the game's video memory, from_pages() for the Remaster.
 """
 
+import functools
 import math
 from dataclasses import dataclass
 
@@ -53,6 +57,20 @@ def page(vram, tpage, clut, box=(0, 0, PAGE, PAGE)):
     return _colours(palette[index])
 
 
+def from_memory(level, crm):
+    """Texels of a room with its textures in a .crm."""
+    return functools.partial(page, video_memory(level, crm))
+
+
+def from_pages(pages):
+    """Texels of the Remaster (archives.Pages): the palette's field has the page's number, and there is no
+    palette. Its upper bits tell the depth of the first game's texture, and tpage only a column of it."""
+    def texels(tpage, clut, box):
+        u0, v0, u1, v1 = box
+        return _colours(pages.page(clut & 0x1FFF)[v0:v1, u0:u1])
+    return texels
+
+
 @dataclass
 class Atlas:
     image: np.ndarray       # (height, width, 4) bytes, the top row first
@@ -81,8 +99,8 @@ def _pack(sizes):
     return places, width, y + row
 
 
-def build(vram, pages, corners, texture):
-    """The picture for `pages`, [(tpage, clut)], of which the faces use `corners`."""
+def build(texels, pages, corners, texture, problems):
+    """The picture for `pages`, [(tpage, clut)], of which the faces use `corners`. One that is not there stays clear."""
     boxes = np.zeros((len(pages), 4), int)
     for i in range(len(pages)):
         used = corners[texture == i].reshape(-1, 2)
@@ -90,6 +108,10 @@ def build(vram, pages, corners, texture):
     places, width, height = _pack(boxes[:, 2:] - boxes[:, :2])
     image = np.zeros((height, width, 4), "u1")
     for (tpage, clut), box, (x, y) in zip(pages, boxes, places):
-        part = page(vram, tpage, clut, box)
+        try:
+            part = texels(tpage, clut, box)
+        except LookupError as e:
+            problems.append(str(e))
+            continue
         image[y:y + part.shape[0], x:x + part.shape[1]] = part
     return Atlas(image, boxes, places)

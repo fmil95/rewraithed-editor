@@ -413,7 +413,8 @@ class REWR_VIEW_OT_reload(bpy.types.Operator):
 
 # --- settings, properties and the panel ---------------------------------------
 
-LABELS = {"retail": ("Retail", 0), "july": ("July 14 game", 1), "mods": ("Your Mods", 2), "lost": ("Lost Levels", 3)}
+LABELS = {"retail": ("Retail", 0), "july": ("July 14 game", 1), "mods": ("Your Mods", 2), "lost": ("Lost Levels", 3),
+          "february": ("February 4 prototype", 4), "april": ("April 14 prototype", 5), "remaster": ("Remaster", 6)}
 _ITEMS = {}         # game folder -> the builds of the menu. Kept: Blender does not copy the texts
 _NO_ITEMS = [("retail", "No game found", "", 0)]
 

@@ -5,6 +5,8 @@ nothing in the clients. Kinds so far: "portal" (doorways) and "object".
 
 * `key` names it within the room ("object:4584"). It stays the same while the
   room's data does. The key of a thing in another room is "<unit>/<key>".
+* `name` and `number` are what a thing of another build has in common with it
+  (compare.py). UniqueIDs are not: each build gave its own.
 * `place` is where it stands, `shape` its triangles. One of them can be None.
 * `links` are keys, in both directions: link() is the only way to make one.
 * `props` are for reading. A value that has no known meaning is there as a
@@ -18,6 +20,8 @@ from typing import List, Optional, Tuple
 
 import units
 
+from . import signals
+
 Point = Tuple[int, int, int]
 BROKEN = (ValueError, struct.error, IndexError)     # what a bad pointer or count raises
 OWN_KINDS = {"marker", "campath"}                   # intros that are not objects: kinds of their own, to come
@@ -28,7 +32,9 @@ class Element:
     kind: str
     key: str
     label: str
-    offset: int                             # in the level's body
+    offset: Optional[int]                   # in the body of the level's file
+    name: str = ""
+    number: int = 0
     realm: str = "both"                     # "material", "spectral" or "both"
     place: Optional[Point] = None
     spectral_place: Optional[Point] = None  # only when it stands elsewhere there
@@ -62,13 +68,13 @@ def _middle(points):
     return tuple((a + b) // 2 for a, b in zip(lo, hi))
 
 
-def _signals(level, problems):
-    """[(face index, MultiSignal offset, [(own number, "unit,number")])]: the
+def _signals(level, table, problems):
+    """[(face index, offset of its signals, [(own number, "unit,number")])]: the
     faces that fire signals, and the doorways that each one opens."""
     d, out = level.drm, []
     for face, at in units.signal_faces(level):
         try:
-            to = [(d.s32(s + 4), d.cstr(s + 12, 16)) for s in units.stream_signals(d, at)]
+            to = [(d.s32(p), d.cstr(p + 8, 16)) for kind, p in signals.read(d, at, table)[0] if kind == table.stream]
         except BROKEN as e:
             problems.append("face %d: signal at 0x%x: %s" % (face, at, e))
             continue
@@ -82,11 +88,11 @@ def _corners(level, face, offsets):
     return tuple((v.x + o[0], v.y + o[1], v.z + o[2]) for v in (t.vertices[i] for i in (f.v0, f.v1, f.v2)))
 
 
-def portals(level, offsets, problems):
+def portals(level, offsets, table, problems):
     """Doorways: the records that the game joins rooms by, with the faces that
     a character crosses. Faces that lead to a room without a record count too."""
     t, by_door = level.terrain, {}
-    for face, at, to in _signals(level, problems):
+    for face, at, to in _signals(level, table, problems):
         for door in to:
             by_door.setdefault(door, []).append((face, at))
     base, out = t.ptrs["StreamUnits"], []
@@ -95,7 +101,7 @@ def portals(level, offsets, problems):
         quad = [tuple(p.t1), tuple(p.t2)]
         out.append(Element(
             "portal", "portal:%d" % p.MSignalID, "Doorway to " + p.tolevelname,
-            base + 4 + i * units.SIZEOF_PORTAL, place=_middle([c for tri in quad for c in tri]),
+            base + 4 + i * units.SIZEOF_PORTAL, p.dest_unit.lower(), p.MSignalID, place=_middle([c for tri in quad for c in tri]),
             shape=[_corners(level, f, offsets) for f, _ in faces] or quad,
             props={"Leads to": p.tolevelname, "Signal": p.MSignalID, "Stream ID": p.streamID,
                    "Flags": p.flags & 0xFFFF, "Trigger faces": len(faces)}))
@@ -105,7 +111,7 @@ def portals(level, offsets, problems):
         shape = [_corners(level, f, offsets) for f, _ in faces]
         out.append(Element(
             "portal", "portal:%d" % number, "Doorway to %s (no record)" % name, faces[0][1],
-            place=_middle([c for tri in shape for c in tri]), shape=shape,
+            name.split(",")[0].lower(), number, place=_middle([c for tri in shape for c in tri]), shape=shape,
             props={"Leads to": name, "Signal": number, "Trigger faces": len(faces)}))
     return out
 
@@ -119,13 +125,16 @@ def objects(level):
         moved = tuple(a + b for a, b in zip(it.position, it.spectralPosition))
         out.append(Element(
             "object", "object:%d" % it.UniqueID, "%s #%d" % (it.name, it.intronum), it.offset,
-            place=it.position, spectral_place=moved if moved != it.position else None, turn=it.rotation[2],
+            it.name.lower(), it.intronum, place=it.position, spectral_place=moved if moved != it.position else None, turn=it.rotation[2],
             props={"Type": it.name, "Number": it.intronum, "UniqueID": it.UniqueID, "Turn": it.rotation,
                    "Flags": it.flags & 0xFFFFFFFF, "Reach": it.maxRad, "Mesh colour": it.meshColor & 0xFFFF,
                    "Spectral light group": it.specturalLightGroup, "Own data": it.has_data}))
     return out
 
 
-def read(level, offsets, problems):
-    """All elements of a room. `offsets`: for each face, how far its group is moved."""
-    return _unique(portals(level, offsets, problems) + objects(level))
+def read(level, offsets, source, problems):
+    """All elements of a room. `offsets`: for each face, how far its group is moved. `source`: layouts.Source."""
+    out = _unique(portals(level, offsets, source.signals, problems) + objects(level))
+    for e in out:
+        e.offset = source.origin(e.offset)
+    return out
