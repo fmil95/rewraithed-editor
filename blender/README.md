@@ -12,7 +12,7 @@ portable Blender with the add-on already on, which opens with the **Rewraithed**
 showing. Unzip its download into the game's folder, so that `rewraithed-editor.exe`
 and its `editor` folder sit next to `rewraithed.exe`, then start
 `rewraithed-editor.exe` (or the launcher's **Open Rewraithed Editor**). It finds the
-game folder and its tools by itself; its Blender settings stay in
+Rewraithed Folder and its tools by itself; its Blender settings stay in
 `editor/blender/portable`, apart from any Blender you have installed.
 
 It is built by `tools/make_editor.ps1` in the rewraithed repository, from Blender's
@@ -29,23 +29,23 @@ For looking at rooms in every version of the game that you have. It never writes
 
 Rewraithed Editor has the viewer already: skip this part.
 
-1. On this repository's page, press **Code > Download ZIP** and unzip it. The folder that has
-   `blender`, `leveldump` and `viewer` in it is the **editor folder**.
+1. On this repository's page, press **Code > Download ZIP** and unzip it.
 2. In Blender: *Edit > Preferences > Add-ons*, the arrow at the top right, **Install from Disk...**.
-   Pick `blender/rewraithed_viewer.py` from that folder, and tick the add-on.
+   Pick `blender/rewraithed_viewer.py` from the unzipped folder, and tick the add-on.
 3. Click the arrow next to its name and set two folders:
 
-   | setting | what to pick | example |
-   |---|---|---|
-   | **Game folder** | the folder that you play Rewraithed from | `C:\Games\Rewraithed` |
-   | **Editor folder** | the folder from step 1 | `C:\Games\rewraithed-editor` |
+   | setting | what to pick | Windows | Linux |
+   |---|---|---|---|
+   | **Rewraithed Folder** | the folder that you play Rewraithed from | `C:\Games\Rewraithed` | `/home/you/Games/Rewraithed` |
+   | **Rewraithed Editor Folder** | the unzipped folder, with `blender`, `leveldump` and `viewer` in it | `C:\Games\rewraithed-editor` | `/home/you/Games/rewraithed-editor` |
 
-   Leave **Remaster folder** empty: it is found in Steam.
+   A line below them says what was found, for example *Found: February 4 prototype, Retail, Remaster*.
+   Leave **Remaster Folder** empty, unless Steam's libraries don't have Soul Reaver 1 & 2 Remastered.
 
-You never pick a disc. The viewer finds them all in the game folder:
+You never pick a disc. All of them are found in the Rewraithed Folder:
 
 ```
-Rewraithed/          the game folder
+Rewraithed/
   disc/              the Retail disc image (.bin, .img or .iso)
   proto/
     february/        a prototype's disc image, each in its own folder. Any folder name works
@@ -54,8 +54,6 @@ Rewraithed/          the game folder
   lost/              the Lost Levels, after the launcher's Load Lost Levels
   mods/              your own edited rooms
 ```
-
-What you don't have is not in the list of versions.
 
 ### Use it
 
@@ -79,19 +77,17 @@ What you don't have is not in the list of versions.
 
 Only for editing in your own Blender. Rewraithed Editor needs none of this.
 
-1. You need Blender 4.2 or newer (tested with 5.3), and the editor folder from
+1. You need Blender 4.2 or newer (tested with 5.3), and the unzipped folder from
    [the viewer's step 1](#set-it-up-in-your-own-blender-once).
 2. Install `blender/rewraithed_editor.py` the same way as the viewer, and tick it.
-3. Open its settings:
+3. If the viewer is set up, there is nothing to set: both use the same folders. Else set
+   **Rewraithed Folder** and **Rewraithed Editor Folder** here, as in the viewer's step 3.
+   It says **Ready** and the disc that it reads.
 
-   | setting | what to pick | example |
-   |---|---|---|
-   | **Game folder** | the folder with `rewraithed.exe` | `C:\Games\Rewraithed` |
-   | **Disc image** | leave it empty: it uses the disc in the game folder's `disc`. Without one there, it uses the July 14 prototype in `proto/1999-07-14`, where the launcher's *Load Earlier Areas* unpacks it. Set it only if your disc is somewhere else | `D:\Discs\Soul Reaver.bin` |
-   | **Editor tools** | the `leveldump` folder in the editor folder | `C:\Games\rewraithed-editor\leveldump` |
-
-   It says **Ready** when everything is found. It looks for the Windows `rewraithed.exe`, so a
-   game folder with only the Linux version is not enough. The viewer does not need the game's program.
+   * That is the Retail disc in `disc`. Without one, it is the July 14 prototype's in `proto`.
+   * The other prototypes can be edited after the launcher's *Load Earlier Areas*.
+   * It needs the Windows `rewraithed.exe` in the Rewraithed Folder. The viewer does not.
+     If you look at rooms in another folder, set the one with `rewraithed.exe` here.
 4. In the 3D view, press **N** and pick the **Rewraithed** tab.
 
 ## Editing a unit
@@ -237,11 +233,11 @@ Rules that keep the level loading:
 
 ## Where things are
 
-* Your edited units: `<game folder>/mods/kain2/area/<area>/bin/<unit>.drm` (and `.crm`
+* Your edited units: `<Rewraithed Folder>/mods/kain2/area/<area>/bin/<unit>.drm` (and `.crm`
   for textures). Object files copied for new enemies go to `mods/kain2/object/`. A
-  prototype's edits: `<game folder>/proto/<date>/mods/`, and the Lost Levels':
-  `<game folder>/lost/mods/`, laid out the same way.
-* The editor's working files: `<game folder>/editor-work/` (safe to delete).
+  prototype's edits: `<Rewraithed Folder>/proto/<date>/mods/`, and the Lost Levels':
+  `<Rewraithed Folder>/lost/mods/`, laid out the same way.
+* The editor's working files: `<Rewraithed Folder>/editor-work/` (safe to delete).
 * Back up the `mods` folder to keep a version of your work, and empty it to go back to
   the original game.
 

@@ -75,25 +75,32 @@ def _bundle_dir():
     return d if os.path.isfile(os.path.join(d, "rewraithed-editor.txt")) else ""
 
 
+def _setting(name, editors):
+    """A folder from this add-on's settings, or if it is empty from the level editor's."""
+    editor = bpy.context.preferences.addons.get("rewraithed_editor")
+    for prefs, key in ((_prefs(), name), (editor.preferences if editor else None, editors)):
+        if getattr(prefs, key, ""):
+            return bpy.path.abspath(getattr(prefs, key))
+    return ""
+
+
 def _library(name):
-    """A module of editor/viewer."""
-    p = _prefs()
+    """A module of editor/viewer: of the folder in the settings, or of one just above or below it."""
+    chosen = _setting("library_dir", "tools_dir")
+    near = [chosen, os.path.dirname(os.path.normpath(chosen)), os.path.join(chosen, "editor")] if chosen else []
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for root in (bpy.path.abspath(p.library_dir) if p and p.library_dir else "", _bundle_dir(), here):
+    for root in near + [_bundle_dir(), here]:
         if root and os.path.isfile(os.path.join(root, "viewer", "scene.py")):
             if root not in sys.path:
                 sys.path.append(root)
             return importlib.import_module("viewer." + name)
-    raise ViewError("Set the editor folder (the one with viewer and leveldump) in the add-on's preferences")
+    raise ViewError("Set the Rewraithed Editor Folder (the one with viewer and leveldump) in the add-on's preferences")
 
 
 def _game_dir():
     """This add-on's setting, the level editor's, the folder that Rewraithed Editor is in, or REWRAITHED_GAME."""
-    p, editor = _prefs(), bpy.context.preferences.addons.get("rewraithed_editor")
-    for q in (p, editor.preferences if editor else None):
-        if q and q.game_dir:
-            return bpy.path.abspath(q.game_dir)
-    return os.path.dirname(_bundle_dir()) if _bundle_dir() else os.environ.get("REWRAITHED_GAME", "")
+    return _setting("game_dir", "game_dir") or \
+        (os.path.dirname(_bundle_dir()) if _bundle_dir() else os.environ.get("REWRAITHED_GAME", ""))
 
 
 class ViewError(Exception):
@@ -922,17 +929,37 @@ class RewraithedView(bpy.types.PropertyGroup):
 class RewraithedViewPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__ or __name__
 
-    game_dir: StringProperty(name="Game folder", subtype="DIR_PATH", update=lambda self, c: _forget(),
-                             description="The folder with rewraithed.exe and disc; empty: the level editor's setting")
-    remaster_dir: StringProperty(name="Remaster folder", subtype="DIR_PATH", update=lambda self, c: _forget(),
-                                 description="Soul Reaver I-II, with the folder 1; empty: found in Steam's libraries")
-    library_dir: StringProperty(name="Editor folder", subtype="DIR_PATH", update=lambda self, c: _forget(),
-                                description="The folder with viewer and leveldump; empty: found next to this add-on")
+    game_dir: StringProperty(name="Rewraithed Folder", subtype="DIR_PATH", update=lambda self, c: _forget(),
+                             description="The folder that you play Rewraithed from. All discs in its disc and proto "
+                                         "folders are found. Example: C:\\Games\\Rewraithed. "
+                                         "Empty: the level editor's setting")
+    remaster_dir: StringProperty(name="Remaster Folder", subtype="DIR_PATH", update=lambda self, c: _forget(),
+                                 description="Only if Steam's libraries do not have it: the folder of Soul Reaver 1 & 2 "
+                                             "Remastered. Example: D:\\Games\\Soul Reaver I-II")
+    library_dir: StringProperty(name="Rewraithed Editor Folder", subtype="DIR_PATH", update=lambda self, c: _forget(),
+                                description="The folder that you unzipped, with blender, leveldump and viewer in it. "
+                                            "Example: C:\\Games\\rewraithed-editor. Empty: the level editor's setting")
 
     def draw(self, context):
         self.layout.prop(self, "game_dir")
-        self.layout.prop(self, "remaster_dir")
         self.layout.prop(self, "library_dir")
+        self.layout.prop(self, "remaster_dir")
+        text, good = _found()
+        self.layout.label(text=text, icon="CHECKMARK" if good else "ERROR")
+
+
+def _found():
+    """(what the settings lead to, as one line, whether that is right)."""
+    if not _game_dir():
+        return "Set the Rewraithed Folder", False
+    try:
+        _library("sources")
+    except ViewError as e:
+        return str(e), False
+    items = _build_items(None, None)
+    if items is _NO_ITEMS:
+        return "No game in %s: put a disc in its disc or proto folder" % _game_dir(), False
+    return "Found: " + ", ".join(i[1] for i in items), True
 
 
 class REWR_VIEW_PT_panel(bpy.types.Panel):
@@ -944,7 +971,7 @@ class REWR_VIEW_PT_panel(bpy.types.Panel):
     def draw(self, context):
         layout, view = self.layout, context.scene.rewr_viewer
         if not _game_dir():
-            layout.label(text="Set the game folder in the preferences", icon="ERROR")
+            layout.label(text="Set the Rewraithed Folder in the preferences", icon="ERROR")
             return
         row = layout.row(align=True)
         row.prop(view, "build", text="")

@@ -189,6 +189,11 @@ def _prototypes(game):
     return found, others
 
 
+def prototype_discs(game):
+    """{build: disc image} of the prototypes, whatever their folders are called."""
+    return _prototypes(game)[0]
+
+
 def unsupported(game):
     """The folders of proto/ with a disc of a build that has no layout here."""
     return _prototypes(game)[1]

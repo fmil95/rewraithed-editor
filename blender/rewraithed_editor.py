@@ -19,6 +19,7 @@ bl_info = {
 }
 
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -75,16 +76,23 @@ def _bundle_dir():
     return d if os.path.isfile(os.path.join(d, "rewraithed-editor.txt")) else ""
 
 
+def _setting(name, viewers):
+    """A folder from this add-on's settings, or if it is empty from the viewer's."""
+    viewer = bpy.context.preferences.addons.get("rewraithed_viewer")
+    for prefs, key in ((_prefs(), name), (viewer.preferences if viewer else None, viewers)):
+        if getattr(prefs, key, ""):
+            return bpy.path.abspath(getattr(prefs, key))
+    return ""
+
+
 def _game_dir():
-    p = _prefs()
-    if p and p.game_dir:
-        return bpy.path.abspath(p.game_dir)
-    return os.path.dirname(_bundle_dir()) if _bundle_dir() else ""
+    return _setting("game_dir", "game_dir") or (os.path.dirname(_bundle_dir()) if _bundle_dir() else "")
 
 
 # The games' discs next to the exes, as the launcher's Game Version uses them:
 # the US release's in disc (rewraithed.exe), then the July 14 prototype's in
-# proto/1999-07-14, where Load Earlier Areas unpacks it (rewraithed-jly14.exe)
+# proto/1999-07-14, where Load Earlier Areas unpacks it (rewraithed-jly14.exe).
+# The July disc can also be in another folder of proto: its levels tell.
 RETAIL_NAME = "Legacy of Kain - Soul Reaver (v1.1)"
 DISC_FOLDERS = (("disc",), "rewraithed.exe"), (("proto", "1999-07-14"), "rewraithed-jly14.exe")
 
@@ -106,33 +114,35 @@ def _found_disc():
         image = _image_in(os.path.join(_game_dir(), *parts))
         if image:
             return image, exe
-    return "", "rewraithed.exe"
+    july = _prototype_discs().get("july", "")
+    return july, "rewraithed-jly14.exe" if july else "rewraithed.exe"
+
+
+def _prototype_discs():
+    """{build: disc image} of the folders in proto, from the viewer's library."""
+    root = os.path.dirname(_tools_dir())
+    if not root or not _game_dir() or not os.path.isfile(os.path.join(root, "viewer", "sources.py")):
+        return {}
+    if root not in sys.path:
+        sys.path.append(root)
+    return importlib.import_module("viewer.sources").prototype_discs(_game_dir())
 
 
 def _disc_path():
-    p = _prefs()
-    if p and p.disc_path:
-        return bpy.path.abspath(p.disc_path)
     return _found_disc()[0]
 
 
 def _game_exe():
-    """The game the editor plays: the one of the disc it reads. A disc set in
-    the preferences is the US release's unless it is in proto/1999-07-14."""
-    p = _prefs()
-    if p and p.disc_path:
-        folder = os.path.basename(os.path.dirname(os.path.abspath(bpy.path.abspath(p.disc_path)))).lower()
-        return "rewraithed-jly14.exe" if folder == "1999-07-14" else "rewraithed.exe"
+    """The game the editor plays: the one of the disc it reads."""
     return _found_disc()[1]
 
 
 def _tools_dir():
-    p = _prefs()
-    if p and p.tools_dir:
-        return bpy.path.abspath(p.tools_dir)
-    # Rewraithed Editor: editor/leveldump; from the repository: editor/blender/
-    # next to editor/leveldump/
-    for root in (_bundle_dir(), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))):
+    """The leveldump folder: of the Rewraithed Editor Folder in the settings (or of one just above or below it),
+    of Rewraithed Editor, or next to this add-on in the repository."""
+    chosen = _setting("tools_dir", "library_dir")
+    near = [chosen, os.path.dirname(os.path.normpath(chosen)), os.path.join(chosen, "editor")] if chosen else []
+    for root in near + [_bundle_dir(), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]:
         here = os.path.join(root, "leveldump") if root else ""
         if here and os.path.isfile(os.path.join(here, "levelpatch.py")):
             return here
@@ -264,36 +274,33 @@ def _unit_work(*parts):
 
 def _setup_problem():
     if not _game_dir() or not os.path.isdir(_game_dir()):
-        return "Set the game folder (the one with rewraithed.exe) in the add-on's preferences"
+        return "Set the Rewraithed Folder (the one with rewraithed.exe) in the add-on's preferences"
     if not _disc_path() or not os.path.isfile(_disc_path()):
-        return "Set the disc image (the Retail .bin in <game folder>/disc) in the add-on's preferences"
+        return "No disc: put the Retail one in the disc folder of the Rewraithed Folder"
     if not os.path.isfile(os.path.join(_game_dir(), _game_exe())):
-        return "The game folder has no %s (for the disc %s)" % (_game_exe(), os.path.basename(_disc_path()))
+        return "The Rewraithed Folder has no %s (for the disc %s)" % (_game_exe(), os.path.basename(_disc_path()))
     if not _tools_dir() or not os.path.isfile(os.path.join(_tools_dir(), "levelpatch.py")):
-        return "Set the editor's leveldump folder in the add-on's preferences"
+        return "Set the Rewraithed Editor Folder (the one with leveldump) in the add-on's preferences"
     return None
 
 
 class RewraithedPreferences(bpy.types.AddonPreferences):
     bl_idname = _addon_key()
 
-    game_dir: StringProperty(name="Game folder", subtype="DIR_PATH",
-                             description="The folder with rewraithed.exe (its mods folder is written); "
-                                         "empty in Rewraithed Editor: the one it is in")
-    disc_path: StringProperty(name="Disc image", subtype="FILE_PATH",
-                              description="The game's disc image; empty: the Retail one in <game folder>/disc "
-                                          "(or the July 14 prototype's in proto/1999-07-14)")
-    tools_dir: StringProperty(name="Editor tools", subtype="DIR_PATH",
-                              description="editor/leveldump in the rewraithed repository; "
-                                          "empty: found next to this add-on (or in Rewraithed Editor's folder)")
+    game_dir: StringProperty(name="Rewraithed Folder", subtype="DIR_PATH",
+                             description="The folder with rewraithed.exe. The disc is found in it, and your edits go "
+                                         "into its mods folder. Example: C:\\Games\\Rewraithed. "
+                                         "Empty: the viewer's setting")
+    tools_dir: StringProperty(name="Rewraithed Editor Folder", subtype="DIR_PATH",
+                              description="The folder that you unzipped, with blender, leveldump and viewer in it. "
+                                          "Example: C:\\Games\\rewraithed-editor. Empty: the viewer's setting")
 
     def draw(self, context):
         col = self.layout.column()
         col.prop(self, "game_dir")
-        col.prop(self, "disc_path")
         col.prop(self, "tools_dir")
         problem = _setup_problem()
-        col.label(text=problem or "Ready", icon="ERROR" if problem else "CHECKMARK")
+        col.label(text=problem or "Ready: " + _disc_path(), icon="ERROR" if problem else "CHECKMARK")
 
 
 # --- running the tools --------------------------------------------------------
@@ -643,7 +650,7 @@ _VERSION_ITEMS = []      # kept alive: Blender doesn't copy dynamic enum items
 
 
 def _version_items(self, context):
-    items = [(MAIN, _ver_label(MAIN), "The port's own game (its disc in the game folder's disc folder)")]
+    items = [(MAIN, _ver_label(MAIN), "The port's own game (its disc in the Rewraithed Folder's disc folder)")]
     for d in _proto_versions():
         items.append((d, _ver_label(d), "The maps of the %s prototype, as the launcher extracted them "
                                        "(proto/%s/areas)" % (_ver_label(d), d)))
@@ -2657,6 +2664,8 @@ class REWR_OT_launch(_ToolOperator, bpy.types.Operator):
         s = context.scene
         unit = s.rewr_open_unit or s.rewr_unit.strip().lower()
         cmd = [os.path.join(_game_dir(), _game_exe()), "-area", unit, "-skipmenu", "-skiplogos"]
+        if os.path.dirname(_disc_path()) not in [os.path.join(_game_dir(), *parts) for parts, _ in DISC_FOLDERS]:
+            cmd += ["-cd", _disc_path()]            # the game looks in those folders only
         if _ver() == LOST:
             cmd += ["-earlierareas", "lost"]
         elif _ver() != MAIN:
