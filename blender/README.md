@@ -25,19 +25,22 @@ It needs no settings, so skip the rest of this part.
    | **Rewraithed Folder** | the folder that you play Rewraithed from | `C:\Games\Rewraithed` | `/home/you/Games/Rewraithed` |
    | **Rewraithed Editor Folder** | the folder that you unzipped | `C:\Games\rewraithed-editor` | `/home/you/Games/rewraithed-editor` |
 
-Blender then tells you what it found, for example *Found: February 4 prototype, Retail, Remaster*.
+The settings then say what each add-on found, and what a disc still needs.
 You never pick a disc. Put your discs here, and the add-ons find them:
 
 ```
 Rewraithed/
   disc/              the Retail disc image (.bin, .img or .iso)
   proto/
-    february/        one folder for each prototype disc, with any name
-    april/
+    1999-02-04/      one folder for each prototype disc, with its date as the name
+    1999-04-14/
+    1999-07-14/
   lost/              the launcher makes this: Load Lost Levels
   mods/              your edited rooms
 ```
 
+* The viewer reads the prototype discs directly. The level editor needs one more step: press
+  *Load Earlier Areas* in the launcher. The launcher skips folders without a date as their name.
 * The viewer finds the Remaster in Steam. Set **Remaster Folder** only if you have it elsewhere.
 * The level editor needs the Windows `rewraithed.exe` in the Rewraithed Folder. The viewer does not.
 

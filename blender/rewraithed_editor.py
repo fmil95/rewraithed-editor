@@ -240,6 +240,28 @@ def _ver_label(v):
     return v
 
 
+# the launcher extracts the disc of a folder in proto only if the folder has this name
+PROTOTYPE_DATES = {"february": "1999-02-04", "april": "1999-04-14", "july": "1999-07-14"}
+
+
+def _found():
+    """[(line, icon)] for the settings: what is ready to edit, and what each other disc in proto still needs."""
+    problem = _setup_problem()
+    if problem:
+        return [(problem, "ERROR")]
+    ready = [MAIN] + _proto_versions() + [LOST] * _lost_ready()
+    out, todo = [("Ready to edit: " + ", ".join(_ver_label(v) for v in ready), "CHECKMARK")], []
+    for build, image in _prototype_discs().items():
+        date, folder = PROTOTYPE_DATES.get(build), os.path.basename(os.path.dirname(image))
+        if date and date not in ready and image != _disc_path():
+            rename = "" if folder == date else "rename proto/%s to %s, then " % (folder, date)
+            todo.append((date, "%s: %spress Load Earlier Areas in the launcher" % (_ver_label(date), rename)))
+    out += [(line, "INFO") for _, line in sorted(todo)]
+    if todo:
+        out.append(("To look at them without that, use the level viewer add-on", "INFO"))
+    return out
+
+
 def _mods_dir():
     """Where edits of this version's units go: the mods folder, or a prototype's
     own (proto/<date>/mods, which the game reads before that prototype's maps),
@@ -299,8 +321,8 @@ class RewraithedPreferences(bpy.types.AddonPreferences):
         col = self.layout.column()
         col.prop(self, "game_dir")
         col.prop(self, "tools_dir")
-        problem = _setup_problem()
-        col.label(text=problem or "Ready: " + _disc_path(), icon="ERROR" if problem else "CHECKMARK")
+        for line, icon in _found():
+            col.label(text=line, icon=icon)
 
 
 # --- running the tools --------------------------------------------------------

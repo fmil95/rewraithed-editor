@@ -118,6 +118,47 @@ def test_the_july_disc_in_any_folder():
     assert "disc" in editor._setup_problem(), editor._setup_problem()
 
 
+def index(root, *folder):
+    """What the launcher leaves in a folder that is ready to edit."""
+    os.makedirs(os.path.join(root, *folder), exist_ok=True)
+    with open(os.path.join(root, *folder, "index.txt"), "w") as f:
+        f.write("format 1\n")
+
+
+def found(root):
+    settings(root, EDITOR)
+    return [text for text, _ in editor._found()]
+
+
+LOOK = "To look at them without that, use the level viewer add-on"
+
+
+def test_the_level_editor_says_what_it_found():
+    root = game("many", "rewraithed.exe", disc="july", proto__february="february", proto__july="july")
+    index(root, "lost")
+    assert found(root) == [
+        "Ready to edit: Retail, Lost Levels",
+        "Feb 4, 1999: rename proto/february to 1999-02-04, then press Load Earlier Areas in the launcher",
+        "Jul 14, 1999: rename proto/july to 1999-07-14, then press Load Earlier Areas in the launcher",
+        LOOK], found(root)
+
+
+def test_a_prototype_in_a_folder_with_its_date():
+    root = game("dated", "rewraithed.exe", **{"disc": "july", "proto__1999-04-14": "april"})
+    assert found(root) == ["Ready to edit: Retail", "Apr 14, 1999: press Load Earlier Areas in the launcher", LOOK], found(root)
+    index(root, "proto", "1999-04-14", "areas")
+    assert found(root) == ["Ready to edit: Retail, Apr 14, 1999"], found(root)
+
+
+def test_nothing_to_say_about_other_discs():
+    root = game("plain", "rewraithed.exe", disc="july")
+    assert found(root) == ["Ready to edit: Retail"]
+    root = game("only_july", "rewraithed-jly14.exe", proto__july="july")        # it is the game itself: ready
+    assert found(root) == ["Ready to edit: July 14 game"], found(root)
+    root = game("no_program", disc="july", proto__february="february")
+    assert found(root) == [editor._setup_problem()] and "rewraithed.exe" in found(root)[0]
+
+
 failed = 0
 for name, test in [(k, v) for k, v in list(globals().items()) if k.startswith("test_")]:
     try:
