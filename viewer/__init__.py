@@ -6,6 +6,7 @@
     signals   lists of signals, with each build's own numbers
     atlas     a room's texture pages in one picture
     scene     one room as arrays, and rooms joined through their doorways
+    compare   what is not the same in two versions of a room
     elements  what is in a room (doorways, objects), each with its links
 
 The formats themselves are read by the tools in ../leveldump, which are plain

@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 
 import rooms  # noqa: E402
-from viewer import archives, atlas, elements, layouts, scene, signals, sources  # noqa: E402
+from viewer import archives, atlas, compare, elements, layouts, scene, signals, sources  # noqa: E402
 import disc  # noqa: E402
 import drm  # noqa: E402
 import textures  # noqa: E402
@@ -454,6 +454,98 @@ class Remaster(unittest.TestCase):
             self.assertEqual(got, [want(file, page, *c) if file else (0, 0, 0, 0) for c in ((0, 1), (200, 1), (200, 255))], face)
         x, y = room.atlas.places[0]
         self.assertEqual(room.atlas.image[y, x + 1].tolist(), [0, 0, 0, 0])         # the clear texel at 1, 1
+
+
+class Compare(unittest.TestCase):
+    """Two versions of the invented room. Faces 7 and 8 fire signals and do not count, 5 is no surface: 6 are left."""
+
+    HIGHER = [(*v[:2], 95) if i == 4 else v for i, v in enumerate(rooms.VERTICES)]      # the point of faces 2, 3, 4 and 6
+
+    def changes(self, a, b, kind=None):
+        return [(c.kind, c.element.key, c.what) for c in compare.elements(a, b, compare.offset(a, b).move) if kind in (None, c.kind)]
+
+    def test_the_same_room(self):
+        a, b = read(), read(build="april")
+        off = compare.offset(a, b)
+        self.assertEqual((off.move.tolist(), off.common), ([0, 0, 0], 6))
+        faces = compare.faces(a, b, off.move)
+        self.assertEqual((faces.same, faces.first.any(), faces.second.any()), (6, False, False))
+        self.assertEqual(self.changes(a, b), [])
+
+    def test_a_room_that_was_moved(self):
+        a, b = read(), read(move=(-40, 7, 300), build="february")
+        off = compare.offset(a, b)
+        self.assertEqual((off.move.tolist(), off.common), ([-40, 7, 300], 6))
+        self.assertEqual(self.changes(a, b), [])
+        self.assertEqual(compare.offset(b, a).move.tolist(), [40, -7, -300])
+
+    def test_faces_that_are_not_the_same(self):
+        a, b = read(), read(vertices=self.HIGHER, move=(10, 0, 0))
+        off = compare.offset(a, b)
+        self.assertEqual((off.move.tolist(), off.common), ([10, 0, 0], 2))
+        faces = compare.faces(a, b, off.move)
+        self.assertEqual(faces.same, 2)
+        self.assertEqual(a.face[faces.first].tolist(), [2, 3, 4, 6])
+        self.assertEqual(b.face[faces.second].tolist(), [2, 3, 4, 6])
+        self.assertEqual(b.face[faces.kept].tolist(), [0, 1])
+        self.assertEqual(faces.move.tolist(), [10, 0, 0])
+
+    def test_faces_in_the_spectral_realm(self):
+        a, b = read(), read(vertices=self.HIGHER)
+        b.positions["spectral"] = a.positions["spectral"]
+        self.assertEqual(compare.faces(a, b, np.zeros(3, int)).same, 2)
+        self.assertEqual(compare.faces(a, b, np.zeros(3, int), "spectral").same, 6)
+
+    def test_corners_in_another_order_and_faces_that_are_there_twice(self):
+        turned = [(k, i, j, t) for i, j, k, t in rooms.FACES]
+        self.assertEqual(compare.faces(read(), read(faces=turned), np.zeros(3, int)).same, 6)
+        twice = [rooms.FACES[0], rooms.FACES[0]] + rooms.FACES[2:]
+        faces = compare.faces(read(faces=twice), read(), np.zeros(3, int))
+        self.assertEqual((faces.same, int(faces.first.sum()), int(faces.second.sum())), (5, 1, 1))
+
+    def test_rooms_without_a_common_face(self):
+        a, b = read(), read(vertices=[(x * 7 + i * i, y * 3 - i, z * 5 + i) for i, (x, y, z) in enumerate(rooms.VERTICES)])
+        off = compare.offset(a, b)
+        self.assertEqual((off.move.tolist(), off.common), ([0, 0, 0], 0))
+        one = [(7, 95, 40) if i == 3 else v for i, v in enumerate(self.HIGHER)]     # only face 0 is as it was
+        self.assertEqual(compare.offset(a, read(vertices=one)).common, 1)
+        off = compare.offset(a, read(vertices=one, move=(10, 0, 0)))
+        self.assertEqual((off.move.tolist(), off.common), ([0, 0, 0], 0))           # chance
+        only_door = [f for f in rooms.FACES if f[3] == "door"] * 5
+        self.assertEqual(compare.offset(a, read(faces=only_door[:9])).common, 0)
+
+    def test_objects(self):
+        lamps = [("lamp", 1, 5, (10, 20, 0), 0, (0, 0, 0), 0), ("lamp", 2, 6, (30, 20, 0), 0, (0, 0, 0), 0),
+                 ("box", 1, 7, (0, 0, 0), 0, (0, 0, 0), 0)]
+
+        def against(*others):
+            return self.changes(read(intros=lamps), read(intros=others))
+        self.assertEqual(against(*lamps), [])
+        self.assertEqual(against(*[(n, k, uid + 100, *r) for n, k, uid, *r in lamps]), [])      # UniqueIDs are not the same thing
+        self.assertEqual(against(*lamps[:2]), [("removed", "object:7", [])])
+        self.assertEqual(against(*lamps, ("jar", 1, 8, (0, 0, 0), 0, (0, 0, 0), 0)), [("added", "object:8", [])])
+        # its number says which lamp it is, though the other one was nearer
+        self.assertEqual(against(("lamp", 1, 5, (28, 20, 9), 0, (0, 0, 0), 0), ("lamp", 2, 6, (90, 20, 0), 0, (0, 0, 0), 0), lamps[2]),
+                         [("moved", "object:5", ["by 18 0 9"]), ("moved", "object:6", ["by 60 0 0"])])
+        # a lamp that is gone: the one that stays keeps its place, whatever its number is now
+        self.assertEqual(against(("lamp", 1, 5, (30, 20, 0), 0, (0, 0, 0), 0), lamps[2]),
+                         [("removed", "object:5", []), ("changed", "object:5", ["Number: 2 to 1"])])
+        # no place and no number in common: the nearest one
+        self.assertEqual(against(("lamp", 8, 5, (31, 25, 0), 0, (0, 0, 0), 0), lamps[2]),
+                         [("removed", "object:5", []), ("moved", "object:5", ["by 1 5 0"]), ("changed", "object:5", ["Number: 2 to 8"])])
+        self.assertEqual(against(("lamp", 1, 5, (11, 19, 1), 0, (0, 0, 0), 0), *lamps[1:]), [])         # one unit is rounding
+        self.assertEqual(against(("LAMP", 1, 5, (10, 20, 0), 512, (0, 0, 0), 0), *lamps[1:]),
+                         [("changed", "object:5", ["Turn: (0, 0, 0) to (0, 0, 512)"])])
+
+    def test_objects_of_a_room_that_was_moved(self):
+        # two lamps that changed their numbers. The place tells which is which, after the move of the room
+        lamp = lambda number, x: ("lamp", number, 5, (x, 0, 0), 0, (0, 0, 0), 0)       # noqa: E731
+        a, b = read(intros=[lamp(1, 0), lamp(2, 40)]), read(intros=[lamp(2, 0), lamp(1, 40)], move=(40, 0, 0))
+        self.assertEqual([w for _, _, w in self.changes(a, b)], [["Number: 2 to 1"], ["Number: 1 to 2"]])      # the new lamp #1 first
+
+    def test_doorways(self):
+        self.assertEqual(self.changes(read(), read(to="test2,9")), [("changed", "portal:3", ["Leads to: test2,4 to test2,9"])])
+        self.assertEqual(self.changes(read(), read(to="test5,4")), [("added", "portal:3", []), ("removed", "portal:3", [])])
 
 
 class Join(unittest.TestCase):

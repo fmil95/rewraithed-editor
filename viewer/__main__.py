@@ -3,6 +3,7 @@
     python -m viewer builds --game <game folder>
     python -m viewer units --build july --game <game folder>
     python -m viewer room city9 --build retail --game <game folder>
+    python -m viewer compare city9 april july --game <game folder>
 
 Without --game: the folder in REWRAITHED_GAME, else the current one. The
 Remaster is found in Steam's libraries, or in the folder in REWRAITHED_REMASTER.
@@ -13,7 +14,7 @@ import collections
 import os
 import sys
 
-from . import scene, sources
+from . import compare, scene, sources
 
 
 def summary(room):
@@ -33,11 +34,22 @@ def summary(room):
         yield "  PROBLEM    " + p
 
 
+def changes(first, second):
+    """What is not the same in `second`."""
+    offset = compare.offset(first, second)
+    faces = compare.faces(first, second, offset.move)
+    yield "%s: %s to %s" % (second.unit, first.build, second.build)
+    yield "  moved      %s" % (" ".join(str(c) for c in offset.move) if offset.common else "not known: no face is the same")
+    yield "  faces      %d the same, %d removed, %d new" % (faces.same, faces.first.sum(), faces.second.sum())
+    for c in compare.elements(first, second, offset.move):
+        yield "  %-10s %-8s %-34s %s" % (c.kind, c.element.kind, c.element.label, ", ".join(c.what) or c.element.place)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="python -m viewer", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("builds", "units", "room"))
-    ap.add_argument("names", nargs="*", help="room: the units to show")
+    ap.add_argument("what", choices=("builds", "units", "room", "compare"))
+    ap.add_argument("names", nargs="*", help="room: the units to show. compare: a unit and two builds")
     ap.add_argument("--build", default="retail")
     ap.add_argument("--game", default=os.environ.get("REWRAITHED_GAME", "."))
     args = ap.parse_args(argv)
@@ -46,6 +58,12 @@ def main(argv=None):
             print("\n".join(sources.builds(args.game)))
             for folder in sources.unsupported(args.game):
                 print("proto/%s: this build is not supported" % folder, file=sys.stderr)
+            return 0
+        if args.what == "compare":
+            if len(args.names) != 3:
+                ap.error("name a room and two builds")
+            unit, *two = args.names
+            print("\n".join(changes(*(scene.load_room(sources.open_build(b, args.game), unit.lower()) for b in two))))
             return 0
         build = sources.open_build(args.build, args.game)
         if args.what == "units":
