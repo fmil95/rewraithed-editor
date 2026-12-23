@@ -2,9 +2,16 @@
 
 Level tools for the Rewraithed port of Legacy of Kain: Soul Reaver.
 
-| I want to... | Start here |
-|---|---|
-| look at rooms and compare their versions | [Level viewer](blender/README.md#the-viewer), in Blender |
-| change a room and play it | [Level editor](blender/README.md#the-level-editor), in Blender |
-| read rooms from my own code or the command line | [`viewer/`](viewer/README.md) |
-| export, check and patch level files by hand | [`leveldump/`](leveldump/README.md) |
+## Tools
+
+- [`blender/`](blender/README.md): a Blender add-on to open a unit, edit it, and
+  install it into the game from one panel. Start here if you just want to edit levels.
+
+- [Level viewer](blender/README.md#the-viewer): a second Blender add-on, to look at rooms
+  without changing them. It shows a room in each build that you have (prototypes, Retail,
+  Remaster, Lost Levels) and compares two of them. Start here if you just want to look around.
+
+- [`viewer/`](viewer/README.md): the library behind the level viewer. It also works from the
+  command line, without Blender: lists rooms, describes one, and compares two versions.
+
+- [`leveldump/`](leveldump/README.md): reads a level `.drm` from the game disc and prints its terrain, portals, intros, morph data and BSP trees; exports OBJ files for Blender.
