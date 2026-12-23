@@ -30,6 +30,19 @@ a room and press **Open**. **Material / Spectral** switches the realm, **Doorway
 joins the rooms behind the doorways, as many as you ask for. It has its own **Game
 folder** setting, and uses the level editor's when that is empty.
 
+With a room open, the bar above the 3D view has its other versions:
+
+* **Level** shows one version. A grey button is a build that does not have the room, and
+  `=` marks one with the same files as the version before it. **Page Up** and **Page Down**
+  go through them. The view stays where it is, also when a build has the whole room at
+  another place.
+* **Compare** shows two, **From** and **To**: **One at a time** (Page Up and Page Down change
+  between them), as an **Overlay** (grey faces are the same, red ones are gone, green ones are
+  new), or **Side by side** with one camera for both views.
+
+The Viewer tab then counts the faces and lists what changed. Click a line to go there. Only
+places count: a face with another texture or light is still the same face.
+
 ## Setting it up (once)
 
 1. Blender 4.2 or newer (tested with 5.3).
