@@ -23,39 +23,25 @@ To use your own Blender instead, set it up as below.
 
 ## The viewer
 
-The **Viewer** tab, next to **Rewraithed** in the sidebar, is a second add-on
-(`rewraithed_viewer.py`) for looking around. It never writes a file.
+The **Viewer** tab, next to **Rewraithed** in the sidebar (**N** shows the sidebar), is for
+looking around. It never writes a file.
 
-1. Pick a build and a room, and press **Open**.
+1. Pick a version and a room, for example **Retail** and `city9`, and press **Open**.
+   Blue shapes are doorways, red marks are objects.
 2. **Material / Spectral** switches the realm.
-3. **Doorways** and **Objects** show where the room leads and what stands in it.
-4. **Load Neighbours** joins the rooms behind the doorways, as many as you ask for.
+3. **Load Neighbours** joins the nearest rooms to it, as many as the number next to it says.
+4. The bar above the 3D view has the room's other versions: click **Feb 99**, or press
+   **Page Up** and **Page Down**. A grey one lacks the room, and `=` has the same files as
+   the one before it.
+5. **Compare**, in the same bar, shows what changed. For example, open `mrlock2` and set
+   **From** to **Apr 99** and **To** to **Jul 99**:
+   * **Overlay**: grey is the same, red is gone, green is new. Other textures or light don't count.
+   * **Side by side**: two views that move together.
+   * **One at a time**: **Page Up** and **Page Down** switch between the two.
 
-### Versions of a room
+   The Viewer tab lists what was added, removed, moved or changed. Click a line to go there.
 
-With a room open, the bar above the 3D view has its other versions.
-
-* **Level** shows one version. **Page Up** and **Page Down** go to the next one, and the view
-  stays where it is. A grey button is a build without this room. `=` marks a version with the
-  same files as the one before it.
-* **Compare** shows two versions, **From** and **To**:
-  * **One at a time**: Page Up and Page Down change between the two.
-  * **Overlay**: grey faces are the same, red faces are gone, green faces are new.
-  * **Side by side**: two views with one camera.
-
-In Compare, the Viewer tab lists what changed. Click a line to go there. Only places count:
-a face with another texture or light is the same face.
-
-### Setting up the viewer
-
-Rewraithed Editor has the viewer on already. In your own Blender, install
-`editor/blender/rewraithed_viewer.py` as in step 2 below. Then open its settings:
-
-* **Game folder**: empty uses the level editor's.
-* **Editor folder**: the `editor` folder of the repository.
-* **Remaster folder**: empty finds Soul Reaver 1 & 2 Remastered in Steam's libraries.
-
-[`viewer/README.md`](../viewer/README.md) tells where it looks for each build.
+It offers the versions that you have: [where it looks for them](../viewer/README.md).
 
 ## Setting it up (once)
 
@@ -71,6 +57,8 @@ Rewraithed Editor has the viewer on already. In your own Blender, install
    * **Editor tools**: the `editor/leveldump` folder of the repository.
    It says **Ready** when everything is found.
 4. In the 3D view, press **N** and pick the **Rewraithed** tab.
+5. For the viewer, install `editor/blender/rewraithed_viewer.py` the same way, and set its
+   **Editor folder** to the `editor` folder of the repository. Its other settings can stay empty.
 
 ## Editing a unit
 
