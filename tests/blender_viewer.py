@@ -54,11 +54,15 @@ def shown(kind="room"):
     return sorted((o.name, tuple(round(c, 4) for c in o.location)) for o in addon._objects(kind))
 
 
+def places(o, offset=(0, 0, 0)):
+    """The places of an object's points, in game units."""
+    out = np.zeros(len(o.data.vertices) * 3, "f")
+    o.data.vertices.foreach_get("co", out)
+    return np.round((out.reshape(-1, 3) + np.array(offset)) / addon.SCALE).astype(int)
+
+
 def points(kind="room"):
-    me = addon._objects(kind)[0].data
-    out = np.zeros(len(me.vertices) * 3, "f")
-    me.vertices.foreach_get("co", out)
-    return np.round(out.reshape(-1, 3) / addon.SCALE).astype(int)
+    return places(addon._objects(kind)[0])
 
 
 def pixels(unit="test1"):
@@ -93,6 +97,7 @@ def test_open():
     me = addon._objects("room")[0].data
     assert len(me.polygons) == 5 and not me.validate(), "the mesh is not valid"
     assert (points() == room.positions["material"]).all()
+    assert np.allclose(addon._box_on_show(), [f(0) * addon.SCALE for f in (points().min, points().max)])
     uv = np.zeros(2 * len(me.loops), "f")
     me.uv_layers["UV"].data.foreach_get("uv", uv)
     assert np.allclose(uv.reshape(-1, 3, 2), room.uv())
@@ -109,10 +114,174 @@ def test_realm():
     assert (points() == room.positions["spectral"]).all()
     colour = addon._objects("room")[0].data.color_attributes["Col"].data[0].color_srgb
     assert [round(c * 255) for c in colour[:3]] == room.colours["spectral"][0].tolist()
-    moved = points("object") - lamp
-    assert not moved[:6].any() and (moved[6:] == (0, 0, -15)).all(), moved
+    moved = points("object") - lamp         # the gems of two lamps, then the second one's path
+    assert not moved[:6].any() and (moved[6:12] == (0, 0, -15)).all() and not moved[12:].any(), moved
+    boxes = points("group")
+    assert (boxes.min(0) <= (1000, 0, 500)).all() and abs(boxes[:, 2].max() - 620) <= 5, boxes.max(0)
     view.realm = "MATERIAL"
     assert (points() == room.positions["material"]).all() and (points("object") == lamp).all()
+
+
+def test_each_kind_has_its_marks():
+    room = addon._room("lost", "test1")
+    assert tuple(addon.KINDS) == addon._library("elements").KINDS
+    for kind in addon.KINDS:
+        want = {e.key for e in room.elements if e.kind == kind and (e.place or e.shape)}
+        found = addon._objects(kind)
+        assert bool(found) == bool(want), kind
+        for o in found:
+            me = o.data
+            assert {room.elements[d.value].key for d in me.attributes["element"].data} == want, kind
+            assert len(me.attributes["element"].data) == len(me.polygons) and not me.validate(), kind
+    assert not addon._objects("event")
+    assert bpy.data.collections["Rewraithed camkey"].hide_viewport and not bpy.data.collections["Rewraithed trigger"].hide_viewport
+    path = points("campath")
+    for key in rooms.PATHS[80]:
+        assert (np.abs(path - key[1]).max(1) <= 1000 * addon.FIRST / 10).any()
+    count = addon._counts(view)
+    assert (count["event"], count["portal"], count["plan"], count["sound"]) == (2, 1, 2, 0), count
+
+
+def select(target, **kw):
+    return bpy.ops.rewr_view.select(target=target, **kw)
+
+
+def picked():
+    room, e = addon._picked(view)
+    return room and (room.build, room.unit, e.key)
+
+
+def test_select():
+    assert picked() is None and view.row == -1 and not view.lines
+    select("test1/event:1")
+    assert picked() == ("lost", "test1", "event:1")
+    assert view.items[view.row].key == "event:1" and view.items[view.row].links == 12, view.items[view.row].links
+    assert view.lines[0].name == "event 1" and view.lines[2].name == "    trigger 8.CROSSED != 3"
+    view.row = next(i for i, row in enumerate(view.items) if row.key == "campath:80")      # a click in the list
+    assert picked()[2] == "campath:80" and view.lines[0].name == "event 1"                  # the first script that uses it
+    select("test1/plan:1")
+    assert picked()[2] == "plan:1" and not view.lines
+    before = camera()
+    select("test1/object:78", go=True)
+    assert np.allclose(camera()[0], (0.3, 0.2, 0)) and camera() != before, camera()
+    view.realm = "SPECTRAL"
+    select("test1/object:78", go=True)
+    assert np.allclose(camera()[0], (0.3, 0.2, -0.15)), camera()
+    view.realm = "MATERIAL"
+    select("test1/")
+    assert picked() is None and view.row == -1
+
+
+def test_a_link_to_another_room():
+    select("test1/event:1")
+    select("test2/portal:4", go=True)
+    assert (view.open_unit, view.unit) == ("test2", "test2") and picked() == ("lost", "test2", "portal:4")
+    assert view.items[view.row].key == "portal:4"
+    select("test1/object:80")                                   # a script there knows only its number
+    assert picked() == ("lost", "test1", "campath:80")
+    select("test2/object:900")                                  # nothing there has it: the room opens
+    assert view.open_unit == "test2" and picked() is None
+    try:
+        select("test8/event:1")
+        raise AssertionError("no error")
+    except RuntimeError as e:
+        assert "test8" in str(e)
+    select("test1/")
+    assert view.open_unit == "test1"
+    names = [addon._far_name(k) for k in ("test2/", "test2/trigger:-4", "test2/portal:4", "test2/object:900")]
+    assert names == ["Room test2", "Room loaded in test2", "Doorway 4 in test2", "Object 900 in test2"], names
+
+
+def test_isolate():
+    select("test1/trigger:8")
+    view.isolate = True
+    assert all(bpy.data.collections["Rewraithed " + k].hide_viewport for k in addon.KINDS if k not in ("event", "sound"))
+    assert not bpy.data.collections["Rewraithed room"].hide_viewport
+    names, _ = seen()
+    assert sorted(n[4] for n in names) == ["test1/camkey:6~2", "test1/trigger:8"], names      # the links, whatever is off
+    select("test1/")
+    assert not view.isolate and not bpy.data.collections["Rewraithed trigger"].hide_viewport
+
+
+def seen(size=(8000, 8000), rows=None):
+    """The names of a view from above, 40 x 40 Blender units: 200 points for each."""
+    matrix = [(1 / 20, 0, 0, 0), (0, 1 / 20, 0, 0), (0, 0, -1 / 100, 0), (0, 0, 0, 1)]
+    shown = rows or [(addon._room(o["rewr_build"], o["rewr_unit"]), o.location) for o in addon._objects("room")]
+    return addon._names(view, shown, matrix, *size, lambda text: (len(text), 2))
+
+
+def test_names_in_the_view():
+    select("test1/")
+    names, lines = seen()
+    keys = [n[4] for n in names]
+    assert not lines and "test1/object:78" in keys and "test1/plan:1" in keys, keys
+    assert not [k for k in keys if "event" in k or "camkey" in k or k == "test1/trigger:12"], keys       # no place, or off
+    x, y, w, h, *_ = names[keys.index("test1/plan:2")]
+    assert abs(x + w / 2 - 4080) < 0.1 and abs(y - 4168) < 0.1, (x, y)
+    select("test1/event:1")
+    names, lines = seen()
+    assert (names[0][4], names[0][7]) == ("test1/event:1", 2)                   # the selected one first, then its links
+    level = [n[7] for n in names]
+    assert level == sorted(level, reverse=True) and level.count(1) >= 4, level
+    assert len(lines) == 7 and len({a for a, _, _ in lines}) == 1, lines        # to each link with a place, from the event
+    view.show_links = False
+    assert not seen()[1]
+    view.show_links = True
+    view.show_names = False
+    assert [n[4] for n in seen()[0]] == ["test1/event:1"]
+    view.show_names = True
+    view.show_plan = False
+    assert not [n for n in seen()[0] if "plan" in n[4]]
+    view.show_plan = True
+    few = seen(size=(600, 600))[0]                                                # no name covers another
+    assert 1 < len(few) < len(names)
+    for i, a in enumerate(few):
+        for b in few[:i]:
+            assert a[0] >= b[0] + b[2] or b[0] >= a[0] + a[2] or a[1] >= b[1] + b[3] or b[1] >= a[1] + a[3], (a, b)
+    room = addon._room("lost", "test1")
+    select("test1/")
+    crowd = [(room, (x, y, 0)) for x in range(-15, 15, 5) for y in range(-15, 15, 5)]
+    assert len(seen(rows=crowd)[0]) == addon.LABELS_AT_ONCE
+    matrix = [(1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, -1)]
+    assert not addon._names(view, [(room, (0, 0, 0))], matrix, 99, 99, lambda text: (1, 1))[0]                  # behind the camera
+    select("test1/")
+
+
+def test_a_click_in_the_view():
+    from mathutils import Vector
+    bpy.context.view_layer.update()
+
+    def hit(x, y, z, down=-1):
+        return addon._hit(bpy.context, Vector((x, y, z)), Vector((0, 0, down)))
+    view.show_object = view.show_plan = False
+    bpy.context.view_layer.update()
+    assert hit(0, -0.5, 9) == "", "through the user's own cube"
+    bpy.data.objects.remove(bpy.data.objects["Cube"])
+    bpy.context.view_layer.update()
+    assert hit(0, -0.5, 9) == "test1/marker:79", hit(0, -0.5, 9)
+    assert hit(0.4, 0.1, 9) == "", hit(0.4, 0.1, 9) + " through a roof"
+    assert hit(0.6, 0.2, 9) == "test1/campath:80", hit(0.6, 0.2, 9)
+    assert hit(8, 8, 9) == ""
+    assert hit(0.4, 0.1, -9, 1) == "test1/trigger:8", "a floor that shows its back is not drawn"
+    view.show_marker = False
+    bpy.context.view_layer.update()
+    assert hit(0, -0.5, 9) == ""
+    view.show_marker = view.show_object = view.show_plan = True
+
+
+def test_the_list():
+    def rows():
+        flags, _ = addon.REWR_VIEW_UL_elements.filter_items(type("ui", (), {"bitflag_filter_item": 1}), None, view, "items")
+        return [row.key for row, on in zip(view.items, flags) if on]
+    everything = rows()
+    assert "event:1" in everything and "camkey:6" not in everything
+    view.search = "LAMP"
+    assert rows() == ["object:77", "object:78"]
+    view.search = "80"
+    assert rows() == ["campath:80"]
+    view.search, view.show_object = "", False
+    assert rows() == [k for k in everything if not k.startswith("object")]
+    view.show_object = True
 
 
 def test_the_rooms_behind_the_doorways():
@@ -158,8 +327,8 @@ def test_nothing_is_left_over():
         open_room(unit)
     assert "mine" in bpy.data.objects, "an object of the user is gone"
     assert [i.name for i in bpy.data.images if "(lost)" in i.name] == ["test4 (lost)"]
-    assert [m.name for m in bpy.data.meshes if "(lost)" in m.name and " object" not in m.name and " portal" not in m.name] \
-        == ["test4 (lost)"]
+    assert sorted(m.name for m in bpy.data.meshes if "(lost)" in m.name) == \
+        sorted(["test4 (lost)"] + ["test4 (lost) " + k for k in addon.KINDS if k not in ("event", "sound")])
     assert len([m for m in bpy.data.materials if "(lost)" in m.name]) == 1
 
 
@@ -272,18 +441,26 @@ def refused(f, *a, **kw):
 
 def in_scene(kind="room"):
     """The places of a kind's points in the scene, in game units: {object: rows}."""
-    out = {}
-    for o in addon._objects(kind):
-        me = o.data
-        co = np.zeros(len(me.vertices) * 3, "f")
-        me.vertices.foreach_get("co", co)
-        out[o.name] = np.round((co.reshape(-1, 3) + np.array(o.location)) / addon.SCALE).astype(int)
-    return out
+    return {o.name: places(o, o.location) for o in addon._objects(kind)}
+
+
+def changed(kind):
+    return [(c.kind, c.element.key) for c in addon._changes(view)[1] if c.element.kind == kind]
+
+
+def space():
+    """The first 3D view."""
+    return next(a for a in bpy.context.window_manager.windows[0].screen.areas if a.type == "VIEW_3D").spaces.active
 
 
 def camera():
-    region = next(a for a in bpy.context.window_manager.windows[0].screen.areas if a.type == "VIEW_3D").spaces.active.region_3d
+    region = space().region_3d
     return tuple(region.view_location), region.view_distance
+
+
+def false_context(workspace):
+    """What a panel's poll() needs."""
+    return type("Context", (), {"workspace": workspace, "scene": bpy.context.scene})()
 
 
 def test_which_versions_there_are():
@@ -332,6 +509,22 @@ def test_the_next_version():
     assert (in_scene()["test1 (1999-07-14)"] == room.positions["material"]).all()
 
 
+def test_the_same_thing_stays_selected():
+    show("open_build", "retail")
+    for target, others in (("campath:80", ["campath:80"] * 2), ("object:77", ["object:77", ""]), ("event:1", ["event:1"] * 2)):
+        for build, want in zip(("1999-02-04", "1999-04-14"), others):
+            show("open_build", "retail")
+            select("test1/" + target, go=True)
+            show("open_build", build)
+            assert view.selected == ("test1/" + want if want else ""), (target, build, view.selected)
+            assert (view.items[view.row].key if view.row >= 0 else "") == want
+    show("open_build", "retail")
+    select("test1/event:1")
+    open_room("test2")
+    assert view.selected == "" and not view.lines
+    open_room("test1")
+
+
 def test_undo_of_a_version():
     show("open_build", "retail")
     show("open_build", "1999-02-04")
@@ -370,7 +563,9 @@ def test_overlay():
     assert count() == {"test1 same": 2, "test1 removed": 4, "test1 new": 4}, count()
     assert [len(o.data.polygons) for o in addon._objects("overlay")] == [2, 4, 4]
     assert not addon._objects("room") and not addon._objects("portal")
-    assert [(c.kind, c.element.key) for c in addon._changes(view)[1]] == [("added", "object:77")]
+    assert changed("object") == [("added", "object:77")], changed("object")
+    event = next(c for c in addon._changes(view)[1] if c.element.key == "event:1")
+    assert "- object 77 (not found).POSITION.Z = (object 77 (not found).POSITION.Z + 57) * 23" in event.what
     show("first", "1999-02-04")
     assert count() == {"test1 same": 6, "test1 removed": 0, "test1 new": 0}, count()
     places = in_scene("overlay")
@@ -409,6 +604,10 @@ def test_side_by_side():
     places = in_scene()
     assert (places["test1 (1999-02-04)"] == places["test1 (retail)"]).all()
     assert len(addon._objects("portal")) == 2
+    select("test1/plan:2")
+    room = addon._room("1999-02-04", "test1")
+    names = addon._names(view, [(room, addon._objects("room")[0].location)], np.eye(4) * (0.01, 0.01, 0.01, 1), 999, 999, lambda text: (1, 1))[0]
+    assert names[0][4:8] == ("test1/plan:2", "Plan marker 2", "plan", 2), names[0]       # the other view has it selected too
     addon._after_undo()                                 # there is no window to change here: view.py does that
 
 
@@ -416,16 +615,134 @@ def test_go_to_a_change():
     show("second", "1999-04-14")
     show("first", "retail")
     change = addon._changes(view)[1]
-    assert [(c.kind, c.element.key) for c in change] == [("removed", "object:77")]
-    next(a for a in bpy.context.window_manager.windows[0].screen.areas if a.type == "VIEW_3D").spaces.active.region_3d.view_distance = 900
-    bpy.ops.rewr_view.go(index=0)
-    place = np.array(change[0].element.place) * addon.SCALE
+    lamp = [(c.kind, c.element.key) for c in change].index(("removed", "object:77"))
+    space().region_3d.view_distance = 900
+    bpy.ops.rewr_view.go(index=lamp)
+    place = np.array(change[lamp].element.place) * addon.SCALE
     assert np.allclose(bpy.context.scene.cursor.location, place) and np.allclose(camera()[0], place)
     assert camera()[1] <= addon.NEAR
     show("first", "1999-02-04")                           # the places are retail's: february's lamp was moved to them
-    bpy.ops.rewr_view.go(index=0)
+    lamp = [(c.kind, c.element.key) for c in addon._changes(view)[1]].index(("removed", "object:77"))
+    bpy.ops.rewr_view.go(index=lamp)
     assert np.allclose(bpy.context.scene.cursor.location, place)
     assert bpy.ops.rewr_view.go(index=99) == {"CANCELLED"}
+
+
+# --- the workspace "Viewer". Its window is made only where there is one: here a workspace is marked as ours ---
+
+POLLS = {}          # Blender's own panels in the columns -> their poll, before the add-on changed it
+
+
+def panels(context):
+    return [p for p in bpy.types.Panel.__subclasses__() if getattr(p, "bl_space_type", "") == "PROPERTIES"
+            and getattr(p, "bl_context", "") == context and p.__module__ != addon.__name__]
+
+
+def script():
+    return next((t.as_string() for t in bpy.data.texts if t.get(addon.MARK)), None)
+
+
+def test_the_script_as_text():
+    show("mode", "LEVEL")
+    show("open_build", "retail")
+    select("test1/event:1")
+    assert script() is None, "a text without the window that shows it"
+    bpy.context.workspace[addon.MARK] = True
+    own = bpy.data.texts.new(addon.TEXT)                        # one of the user's, with the same name
+    own.write("mine")
+    select("test1/event:1")
+    whole = addon._picked(view)[1].script
+    assert script() == whole, script()
+    select("test1/campath:80")
+    assert script() == "Event 1 uses it\n\n" + whole, script()
+    select("test1/plan:1")
+    assert script() == "No script uses it"
+    select("test1/")
+    assert script() == "Pick an event, or what it uses"
+    unit, view.open_unit = view.open_unit, ""
+    assert addon._script_text(view) == "Open a room: on the left, in Maps"
+    view.open_unit = unit
+    select("test1/event:1")
+    show("mode", "COMPARE")
+    show("compare_view", "TOGGLE")
+    show("second", "retail")
+    show("first", "1999-04-14")
+    lines = script().split("\n")
+    change = next(c for c in addon._changes(view)[1] if c.element.key == "event:1")
+    assert lines[:2] == ["event 1: Apr 99 to Retail", ""] and lines[2:] == change.what, lines
+    assert {x[:2] for x in lines[2:]} == {"- ", "+ "}
+    bpy.ops.rewr_view.step(by=1)                                # the other one of the two: the same lines
+    assert view.shown == "first" and script().split("\n") == lines
+    twin = change.first.key, change.second.key
+    change.second.key = "event:other"                           # an event that has another number in the other version
+    try:
+        assert addon._script_text(view).split("\n") == lines
+    finally:
+        change.first.key, change.second.key = twin
+    show("first", "1999-07-14")
+    assert script() == "event 1: the same in Jul 99 and Retail\n\n" + whole, script()
+    assert own.as_string() == "mine"
+
+
+def test_a_script_that_only_one_version_has():
+    show("first", "1999-04-14")
+    show("compare_view", "OVERLAY")
+    event = addon._library("elements").find(addon._room("retail", "test1").elements, "event:1")
+    change = addon._library("compare").Change
+    body = event.script.split("\n")
+    gone = addon._script_text(view, change("removed", event, None)).split("\n")
+    assert gone[0] == "event 1: only in Apr 99" and gone[2:] == ["- " + x for x in body], gone
+    new = addon._script_text(view, change("added", None, event)).split("\n")
+    assert new[0] == "event 1: only in Retail" and new[2:] == ["+ " + x for x in body], new
+    lamp = [(c.kind, c.element.key) for c in addon._changes(view)[1]].index(("added", "object:77"))
+    select("test1/")
+    bpy.ops.rewr_view.go(index=lamp)
+    assert view.selected == "test1/object:77"
+    show("first", "retail")
+    show("second", "1999-04-14")
+    lamp = [(c.kind, c.element.key) for c in addon._changes(view)[1]].index(("removed", "object:77"))
+    select("test1/event:1")
+    bpy.ops.rewr_view.go(index=lamp)
+    assert view.selected == "", "something else stays selected"
+    show("compare_view", "TOGGLE")
+    show("shown", "first")
+    bpy.ops.rewr_view.go(index=lamp)
+    assert view.selected == "test1/object:77", "it is on show, and not selected"
+
+
+def test_the_panels_of_the_columns():
+    context, away = false_context(bpy.context.workspace), false_context(None)
+    before = {p: p.__dict__.get("poll") for c in addon.COLUMNS for p in panels(c)}
+    POLLS.update(before)
+    assert len(before) > 40, len(before)
+    addon._hide_panels()
+    addon._hide_panels()                                        # a second time changes nothing
+    assert not [p.__name__ for p in before if p.poll(context)], "Blender's own panels are in the columns"
+    bpy.context.workspace[addon.MARK] = False
+    old = [p for p in before if p.__name__ == "RENDER_PT_format"]
+    assert all(p.poll(bpy.context) for p in old) and old, "a panel of Blender is gone from the other workspaces"
+    bpy.context.workspace[addon.MARK] = True
+    mine = {c: [p for p in addon.PANELS if p.bl_space_type == "PROPERTIES" and p.bl_context == c] for c in addon.COLUMNS}
+    names = lambda c, at: [p.bl_label for p in mine[c] if p.poll(at)]           # noqa: E731
+    left, right = addon.COLUMNS
+    show("mode", "LEVEL")
+    select("test1/event:1")
+    assert (names(left, context), names(right, context)) == \
+        (["Rewraithed Viewer", "Maps", "Overlays", "Elements"], ["Inspector", "Linked to"]), names(left, context)
+    assert not names(left, away) + names(right, away)
+    show("mode", "COMPARE")
+    show("compare_view", "OVERLAY")
+    assert names(right, context) == ["What changed"], names(right, context)
+    show("compare_view", "TOGGLE")
+    assert names(right, context) == ["What changed", "Inspector", "Linked to"], names(right, context)
+    addon._show_panels()
+    assert {p: p.__dict__.get("poll") for p in before} == before, "a panel is not as it was"
+    addon._hide_panels()                                        # unregister() has to put them back too
+
+
+def test_the_layout_button_needs_a_window():
+    window = type("Context", (), {"window": 1, "workspace": None})()
+    assert not addon.REWR_VIEW_OT_window.poll(window), "window operations never end in a Blender without one"
 
 
 def test_another_room_while_comparing():
@@ -459,7 +776,8 @@ def test_nothing_of_a_comparison_is_left_over():
     assert not addon._objects("overlay")
     names = [d.name for kind in (bpy.data.meshes, bpy.data.images, bpy.data.materials) for d in kind
              if d.name.startswith("test") and "(lost)" not in d.name]       # those are of the tests before
-    assert sorted(names) == sorted(["test1 (retail)"] * 2 + ["test1 (retail) portal", "test1 (retail) object"]), names
+    kinds = [k for k in addon.KINDS if k not in ("event", "sound")]
+    assert sorted(names) == sorted(["test1 (retail)"] * 2 + ["test1 (retail) " + k for k in kinds]), names
     assert not [m for m in bpy.data.materials if m.name.endswith("faces")]
 
 
@@ -507,6 +825,397 @@ def test_a_list_that_cannot_be_read():
     addon._forget()
 
 
+# --- the map: another game, with two areas (invented rooms: no disc has these numbers) ---
+
+AT = {"city209": (0, 0, 0), "city210": (-500, 0, 0), "mrlock202": (-500, 700, 0), "test1": (0, 300, 0)}      # by their doorways
+
+
+def map_game():
+    global view
+    doors = dict(city209=[(1, "city210,1", (0, 0, 0)), (4, "test1,4", (0, 0, 0))],
+                 city210=[(1, "city209,1", (500, 0, 0)), (2, "mrlock202,1", (0, 0, 0))],
+                 mrlock202=[(1, "city210,2", (0, -700, 0)), (2, "test1,1", (0, 0, 0))],
+                 test1=[(1, "mrlock202,2", (-500, 0, -40)), (4, "city209,4", (0, -300, 0))], test8=[])
+    for build, units in (("lost", doors), ("mods", ("city209", "city210"))):
+        for unit in units:
+            folder = os.path.join(GAME.name, "map", build, "kain2", "area", unit.rstrip("0123456789"), "bin")
+            os.makedirs(folder, exist_ok=True)
+            for ext, data in (("drm", rooms.drm(unit, record=False, more=doors[unit])), ("crm", rooms.crm())):
+                with open(os.path.join(folder, unit + "." + ext), "wb") as f:
+                    f.write(data)
+    with open(os.path.join(GAME.name, "map", "lost", "kain2", "area", "test", "bin", "test9.drm"), "wb") as f:
+        f.write(b"broken")
+    open(os.path.join(GAME.name, "map", "lost", "index.txt"), "w").close()
+    path = os.path.join(GAME.name, "map", "proto", "c", "game.bin")         # the mods need the game that they are for
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(image({"city209": rooms.drm("city209")}))
+    os.environ["REWRAITHED_GAME"] = os.path.join(GAME.name, "map")
+    addon._clear()
+    addon._forget()
+    view = bpy.context.scene.rewr_viewer
+    view.build, view.realm, view.open_unit, view.mode = "lost", "MATERIAL", "", "LEVEL"
+
+
+def load_map():
+    """What the timer does in a window."""
+    while addon._map_step():
+        pass
+
+
+def on_map():
+    return {o["rewr_unit"]: tuple(round(c / addon.SCALE) for c in o.location) for o in addon._objects("map")}
+
+
+def test_the_whole_map():
+    map_game()
+    assert bpy.ops.rewr_view.map() == {"FINISHED"}
+    assert (view.mode, view.open_build, on_map()) == ("MAP", "lost", {})        # the window does not wait for the rooms
+    load_map()
+    found = on_map()
+    first = np.array(found["city209"])
+    assert {u: tuple((np.array(p) - first).tolist()) for u, p in found.items() if u != "test8"} == AT, found
+    assert sorted(found) == ["city209", "city210", "mrlock202", "test1", "test8"]
+    assert found["test8"][0] - max(p[0] for u, p in found.items() if u != "test8") > 5000, "it is not beside the map"
+    assert len(addon._MAP["lost"]) == 1 and "test9" in addon._MAP["lost"][0]
+    assert len(addon._objects()) == 5, "a room has more than one object"
+    whole = addon._library("scene").load_room(addon._build("lost"), "test1")
+    o = next(o for o in addon._objects("map") if o["rewr_unit"] == "test1")
+    assert (places(o) == whole.positions["material"]).all() and o["rewr_count"] == int(whole.drawn.sum())
+    assert not addon._ROOMS, "the rooms are still in memory"
+    bpy.ops.rewr_view.map()
+    before, scene, read = {o.name: o.as_pointer() for o in addon._objects("map")}, addon._library("scene"), []
+    load, scene.load_room = scene.load_room, lambda *a, **kw: read.append(a)
+    load_map()
+    scene.load_room = load
+    assert before == {o.name: o.as_pointer() for o in addon._objects("map")} and not read, "it was loaded twice"
+
+
+def test_the_map_stops_and_goes_on():
+    addon._clear()
+    bpy.ops.rewr_view.map()
+    while len(on_map()) < 2:
+        next(addon._MAP["work"])
+    assert bpy.ops.rewr_view.stop() == {"FINISHED"} and addon._map_step() is None and len(on_map()) == 2
+    assert (addon._MAP["done"], addon._MAP["total"]) == (2, 5), addon._MAP
+    assert not bpy.ops.rewr_view.stop.poll()
+    assert bpy.ops.rewr_view.load_rest() == {"FINISHED"}
+    load_map()
+    assert len(on_map()) == len(addon._objects("map")) == 5 and addon._MAP["done"] == 5
+
+
+def test_the_nearest_rooms_come_first():
+    addon._clear()
+    view.map_unit = "test1"
+    addon._start_map()
+    order = []
+    for _ in addon._MAP["work"]:
+        order += [u for u in on_map() if u not in order]
+    assert order[0] == "test1" and order[-1] == "test8", order
+
+
+def hidden():
+    return sorted(c.name for c in bpy.data.collections["Rewraithed map"].children if c.hide_viewport)
+
+
+def test_the_eyes_of_the_areas():
+    world, view.map_unit = addon._world(view), ""
+    assert world.rows == ["City", "Morlock", addon.REST] and world.row["test1"] == addon.REST
+    bpy.ops.rewr_view.area(area="City")
+    assert hidden() == ["Rewraithed map City"] and view.map_hidden == "City"
+    names = [n[4] for n in map_names()[0]]
+    assert "area:City" not in names and "area:Morlock" in names, names
+    bpy.ops.rewr_view.area(area=addon.REST)
+    assert hidden() == ["Rewraithed map City", "Rewraithed map test"], hidden()
+    bpy.ops.rewr_view.area(area="City")
+    assert "Rewraithed map City" not in hidden() and view.map_hidden == addon.REST
+    bpy.ops.rewr_view.area(what="NONE")
+    assert len(hidden()) == len(bpy.data.collections["Rewraithed map"].children)
+    bpy.ops.rewr_view.area(what="ALL")
+    assert not hidden() and view.map_hidden == ""
+    bpy.ops.rewr_view.area(area="City", what="LOOK")
+    low, high = world.box(["city209", "city210"])
+    assert np.allclose(camera()[0], (low + high) / 2), camera()
+
+
+def map_names(zoom=1 / 20, size=1000, units=("city209",)):
+    """The names of the map in a view from above, with the rooms in its middle. `zoom`: 1 / 20 is 40 Blender units across."""
+    world = addon._world(view)
+    x, y, _ = np.mean([(world.boxes[u][0] + world.boxes[u][1]) / 2 for u in units], 0)
+    matrix = [(zoom, 0, 0, -x * zoom), (0, zoom, 0, -y * zoom), (0, 0, -1 / 100, 0), (0, 0, 0, 1)]
+    return addon._map_names(view, world, matrix, size, size, lambda text: (len(text), 2)), world
+
+
+def test_the_names_on_the_map():
+    view.map_unit = ""
+    far = [n[4] for n in map_names()[0]]
+    assert sorted(far) == ["area:City", "area:Morlock"], far
+    near = [n[4] for n in map_names(zoom=1 / 2)[0]]
+    assert "open:city209" in near and "area:City" not in near, near            # the view is in the middle of that area
+    view.map_unit = ""
+    world = addon._world(view)
+    big = addon._map_names(view, world, np.eye(4) * (0.5, 0.5, 0.01, 1), 9000, 9000, lambda text: (1, 1))
+    same = addon._map_names(view, world, np.eye(4) * (0.5, 0.5, 0.01, 1), 9000, 9000, lambda text: (1, 1), 9000)
+    assert [n for n in big if n[4][:4] == "open"] and not [n for n in same if n[4][:4] == "open"], "a picture has other names than the view"
+    size, addon.NEAR_ROOM = addon.NEAR_ROOM, 1e9                               # also when no name of a room is in its way
+    assert [n[4] for n in map_names(units=("city209", "city210"))[0]] == ["area:City", "area:Morlock"]
+    assert not map_names(zoom=1, units=("city209", "city210"))[0]
+    addon.NEAR_ROOM = size
+    view.map_unit = "city209"
+    names, _ = map_names()
+    assert [(n[4], n[7]) for n in names[:3]] == [("open:city209", 2), ("open:city210", 1), ("open:test1", 1)], names
+    x, y, w, h, *_ = names[0]
+    assert abs(x + w / 2 - 500) < 0.1 and abs(y + h / 2 - 500) < 0.1, names[0]
+    view.show_names = False
+    assert [n[4] for n in map_names()[0]] == ["open:city209", "open:city210", "open:test1"]
+    view.map_unit = ""
+    assert not map_names(zoom=1 / 2)[0], "a room that is near has a name, and names are off"
+    view.map_unit = "city209"
+    view.show_names = True
+    view.map_hidden = "City"
+    assert "open:city209" not in [n[4] for n in map_names()[0]]
+    view.map_hidden = ""
+
+
+def test_a_click_on_the_map():
+    from mathutils import Vector
+    bpy.context.view_layer.update()
+    place = next(o.location.copy() for o in addon._objects("map") if o["rewr_unit"] == "city210")
+    hit = lambda way: addon._hit(bpy.context, place + Vector((0.4, 0.1, -9 * way)), Vector((0, 0, way)))      # noqa: E731
+    assert hit(-1) == "city210/", hit(-1)
+    assert bpy.ops.rewr_view.map_room(unit="mrlock202") == {"FINISHED"} and view.map_unit == "mrlock202"
+    low, high = addon._world(view).box(["mrlock202"])
+    assert np.allclose(camera()[0], (low + high) / 2)
+    assert bpy.ops.rewr_view.map_room(unit="nowhere1") == {"CANCELLED"} and view.map_unit == "mrlock202"
+
+
+def test_doorways_that_do_not_meet():
+    world = addon._world(view)
+    gap, = world.world.gaps
+    assert sorted((gap.first, gap.second)) == [("mrlock202", 2), ("test1", 1)]
+    a, b = addon._gap_ends(view, world, gap)
+    assert np.allclose(np.sort(np.abs(b - a)), (0, 0.4, 4.0)), b - a
+    view.map_hidden = "Morlock"
+    assert addon._gap_ends(view, world, gap) is None
+    view.map_hidden = ""
+
+
+def test_the_realm_of_the_map():
+    view.realm = "SPECTRAL"
+    load_map()
+    whole = addon._library("scene").load_room(addon._build("lost"), "test1")
+    o = next(o for o in addon._objects("map") if o["rewr_unit"] == "test1")
+    assert (places(o) == whole.positions["spectral"]).all()
+    assert {o["rewr_realm"] for o in addon._objects("map")} == {"spectral"}
+    addon._clear()
+    addon._start_map()
+    load_map()
+    assert {o["rewr_realm"] for o in addon._objects("map")} == {"spectral"}, "a room that was loaded in this realm"
+    view.realm = "MATERIAL"
+    load_map()
+    assert {o["rewr_realm"] for o in addon._objects("map")} == {"material"}
+
+
+def test_one_area():
+    bpy.ops.rewr_view.map(area="Morlock")
+    load_map()
+    assert (view.map_area, addon._MAP["total"]) == ("Morlock", 1) and "Rewraithed map City" in hidden() and "Rewraithed map Morlock" not in hidden()
+    addon._clear()
+    bpy.ops.rewr_view.map(area="City")
+    load_map()
+    assert sorted(on_map()) == ["city209", "city210"] and not hidden()
+    low, high = addon._world(view).box(["city209", "city210"])
+    assert np.allclose(camera()[0], (low + high) / 2), "the view does not go to the area"
+    bpy.ops.rewr_view.map()
+    load_map()
+    assert len(on_map()) == 5 and not hidden() and view.map_area == ""
+    bpy.ops.rewr_view.map(area="Atlantis")
+    load_map()
+    assert "Atlantis" in addon._MAP["problem"], addon._MAP
+    bpy.ops.rewr_view.map()
+    load_map()
+
+
+def test_from_the_map_into_a_room_and_back():
+    view.map_unit = "city210"
+    show("mode", "LEVEL")
+    assert (view.mode, view.open_unit, view.unit) == ("LEVEL", "city210", "city210") and [n for n, _ in shown()] == ["city210 (lost)"]
+    assert bpy.data.collections["Rewraithed map"].hide_viewport and len(on_map()) == 5, "the map is gone"
+    assert addon._subject(view) == ("lost", "city210")
+    show("mode", "MAP")
+    assert not bpy.data.collections["Rewraithed map"].hide_viewport and not shown()
+    assert view.map_unit == "city210"
+    names = {o.name for o in addon._objects("map")}
+    load_map()
+    assert {o.name for o in addon._objects("map")} == names
+    assert bpy.ops.rewr_view.open(unit="test1") == {"FINISHED"} and view.mode == "LEVEL"        # from the list
+    assert bpy.ops.rewr_view.close_map() == {"FINISHED"} and not on_map() and not bpy.ops.rewr_view.close_map.poll()
+    assert not [im for im in bpy.data.images if im.name.endswith("map")] and not [m for m in bpy.data.meshes if m.name.endswith("map")]
+    show("mode", "MAP")
+    load_map()
+    assert len(on_map()) == 5 and view.map_unit == "test1"
+
+
+def test_another_version_of_the_map():
+    show("open_build", "mods")
+    load_map()
+    assert sorted(on_map()) == ["city209", "city210"] and {o["rewr_build"] for o in addon._objects("map")} == {"mods"}
+    assert view.map_unit == "", "a room that this version lacks is still selected"
+    bpy.ops.rewr_view.step(by=1)
+    assert view.open_build != "mods"
+    show("open_build", "lost")
+    load_map()
+    assert len(on_map()) == 5
+
+
+def test_undo_with_the_map():
+    show("mode", "MAP")
+    load_map()
+    bpy.ops.ed.undo_push(message="Loaded")
+    bpy.ops.rewr_view.open(unit="city209")
+    bpy.ops.ed.undo_push(message="Open")
+    bpy.ops.ed.undo()
+    v = scene_view()
+    assert v.mode == "MAP" and addon._MAP.get("work"), "nobody looks if the map is whole"
+    load_map()
+    assert len(on_map()) == 5 and all(o.data.materials[0].node_tree for o in addon._objects("map"))
+    bpy.ops.ed.redo()
+    assert scene_view().mode == "LEVEL" and not addon._MAP
+    show("mode", "MAP")
+    load_map()
+
+
+def test_read_the_map_again():
+    old = {o.as_pointer() for o in addon._objects("map")}
+    assert bpy.ops.rewr_view.reload() == {"FINISHED"} and not on_map() and old
+    load_map()
+    assert len(on_map()) == 5
+
+
+def test_the_panels_on_the_map():
+    context = false_context(bpy.context.workspace)
+    names = lambda at: [p.bl_label for p in addon.PANELS if p.bl_space_type == "PROPERTIES" and p.bl_context == at and p.poll(context)]  # noqa: E731
+    left, right = addon.COLUMNS
+    view.map_unit, view.open_unit = "city209", "test1"
+    addon._room("lost", "test1")                                # in memory, as after Level
+    assert addon._subject(view) == ("lost", "test1")
+    assert names(left) == ["Rewraithed Viewer", "Maps", "Areas", "Not joined to the map"], names(left)
+    assert names(right) == ["Room on the map", "Behind its doorways"], names(right)
+    assert addon._script_text(view).startswith("Click a room")
+
+
+def test_from_above():
+    region, shading = space().region_3d, space().shading
+    state = lambda: (tuple(region.view_rotation), region.view_perspective, shading.studiolight_intensity, *camera())     # noqa: E731
+    region.view_distance = 3
+    before = state()
+    view.above = True
+    view.above = True
+    assert state()[3:] == before[3:], "it was near something, and it went away"
+    assert state()[:2] == ((1, 0, 0, 0), "ORTHO")
+    view.above = False
+    assert state() == before, (state(), before)
+    region.view_distance = 5000
+    view.above = True
+    low, high = addon._world(view).box(addon._world(view).units)
+    assert np.allclose(state()[3], (low + high) / 2) and state()[4] < 200, state()
+    view.above = False
+    assert np.allclose(state()[4], 5000)
+    view.above = True
+    addon._pick_room(view, "city209", True)
+    small = state()[4]
+    view.above = False                                          # the camera of before goes to the new place too
+    low, high = addon._world(view).box(["city209"])
+    assert np.allclose(state()[3], (low + high) / 2) and small < 5 and state()[1] == "PERSP" and state()[4] < 5, state()
+
+
+def test_a_room_whose_file_changes_under_the_map():
+    folder = os.path.join(GAME.name, "map", "lost", "kain2", "area", "city", "bin")
+    path = os.path.join(folder, "city210.drm")
+    with open(path, "rb") as f:
+        old = f.read()
+    with open(path, "wb") as f:
+        lift = [(0, 1, 1, 4) if face == (0, 1, 4, 4) else face for face in rooms.FACES]         # one corner less
+        f.write(rooms.drm("city210", record=False, more=[(1, "city209,1", (500, 0, 0))], faces=lift))
+    view.map_unit = "city210"                                   # it is the first one: the others come after the fault
+    try:
+        view.realm = "SPECTRAL"
+        load_map()
+        found = dict(addon._MAP)
+        assert not found["problem"] and [p for p in found["lost"] if "city210" in p], found
+        assert (found["done"], found["total"]) == (5, 5), found
+        realms = {o["rewr_unit"]: o["rewr_realm"] for o in addon._objects("map")}
+        assert [u for u, realm in realms.items() if realm != "spectral"] == ["city210"], realms
+    finally:
+        with open(path, "wb") as f:
+            f.write(old)
+        view.realm, view.map_unit = "MATERIAL", ""
+        load_map()
+
+
+def test_an_area_with_a_room_beside_the_map():
+    world = addon._world(view)
+    assert world.look_at(["test1", "test8"]) == ["test1"] and world.look_at(["test8"]) == ["test8"]
+    assert world.look_at(world.units) == world.units
+    apart = addon._library("world").layout({u: r for u, r in world.world.rooms.items() if u != "city210"})      # two rooms of the City, one alone
+    apart.rooms["city211"], apart.places["city211"], apart.parts = apart.rooms["city209"], np.array([90000, 0, 0]), apart.parts + [["city211"]]
+    name, mine, middle, across = addon._World(apart, []).areas[0]
+    assert name == "City" and mine.sum() == 2 and across < 20 and middle[0] < 100, (across, middle)
+
+
+def test_undo_of_from_above():
+    region = space().region_3d
+    bpy.ops.ed.undo_push(message="Before")
+    view.above = True
+    bpy.ops.ed.undo_push(message="From Above")
+    bpy.ops.ed.undo()
+    assert not scene_view().above and region.view_perspective == "PERSP", region.view_perspective
+    bpy.ops.ed.redo()
+    assert scene_view().above and region.view_perspective == "ORTHO"
+    view.above = False
+    load_map()
+
+
+def test_a_file_that_was_saved_from_above():
+    path = os.path.join(GAME.name, "above.blend")
+    view.above = True
+    bpy.ops.ed.undo_push(message="From Above")
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    bpy.ops.wm.open_mainfile(filepath=path)
+    v, region = scene_view(), space().region_3d
+    assert v.above and region.view_perspective == "ORTHO"
+    addon._after_undo()                                         # an undo step that has nothing to do with it
+    v.above = False
+    assert region.view_perspective == "PERSP", "the button cannot leave the view from above"
+    v.above = True
+    addon._CAMERAS.clear()                                      # as for a view that was opened after the button was pressed
+    v.above = False
+    assert region.view_perspective == "PERSP"
+    load_map()
+
+
+def test_back_to_the_same_area():
+    bpy.ops.rewr_view.map(area="City")
+    load_map()
+    view.map_unit = "city209"
+    show("mode", "LEVEL")
+    show("mode", "MAP")
+    assert view.map_area == "City"
+    load_map()
+    bpy.ops.rewr_view.open(unit="test1")
+    show("mode", "MAP")
+    assert (view.map_area, view.map_unit) == ("", "test1")
+    load_map()
+
+
+def test_the_parts_of_a_picture():
+    assert addon._tiles(5000, 2048) == [(0, 2048), (2048, 2048), (4096, 904)] and addon._tiles(100, 2048) == [(0, 100)]
+    from mathutils import Vector
+    matrix = addon._part_of(400, 200, 100, 50, 200, 50)
+    at = lambda x, y: tuple(round(c, 5) for c in (matrix @ Vector((x / 200 - 1, y / 100 - 1, 0, 1)))[:2])        # noqa: E731
+    assert (at(100, 50), at(300, 100), at(200, 75)) == ((-1, -1), (1, 1), (0, 0))
+
+
 failed = 0
 bpy.ops.ed.undo_push(message="Start")
 for name, test in [(k, v) for k, v in list(globals().items()) if k.startswith("test_")]:
@@ -518,6 +1227,13 @@ for name, test in [(k, v) for k, v in list(globals().items()) if k.startswith("t
         print("FAILED", name)
         traceback.print_exc()
 addon.unregister()
+for p, poll in POLLS.items():
+    if p.__dict__.get("poll") is not poll:
+        failed += 1
+        print("FAILED", p.__name__, "has another poll")
+if script() is not None or "mine" not in [t.as_string() for t in bpy.data.texts]:
+    failed += 1
+    print("FAILED the texts are", list(bpy.data.texts))
 left = [n for n, f in addon.HANDLERS if f in getattr(bpy.app.handlers, n)] + \
     [f.__name__ for f in getattr(bpy.types.VIEW3D_HT_tool_header.draw, "_draw_funcs", ()) if f.__module__ == addon.__name__]
 if left:

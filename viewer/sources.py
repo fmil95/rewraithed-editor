@@ -73,7 +73,7 @@ def _folder_units(folder):
 
 
 def _levels(archive):
-    """(unit, its layouts.Layout or None) of each level. BIGFILE.DAT has hashes,
+    """(unit, its layouts.Layout or None, its number) of each level. BIGFILE.DAT has hashes,
     not names: a level carries its own name, and the hash of its path proves it."""
     seen = set()
     for h, length, pos in archive.files():
@@ -86,15 +86,15 @@ def _levels(archive):
         body = (count + 512) // 512 * 2048
         head = archive.read(pos + body, min(layouts.LEVEL, max(length - body, 0)))
         layout = layouts.find(head)
-        name_at = (layout or layouts.JULY).name_at
-        if len(head) < name_at + 4:
+        name_at, number_at = ((layout or layouts.JULY).level.old(field) for field in (layouts.NAME, layouts.NUMBER))
+        if len(head) < number_at + 4:
             continue
         name = struct.unpack_from("<I", head, name_at)[0]
         if not 0 < name < length - body:
             continue
         unit = archive.read(pos + body + name, 16).split(b"\0")[0].decode("latin-1").lower()
         if UNIT.fullmatch(unit) and archive.hash(disc.level_path(unit)) == h:
-            yield unit, layout
+            yield unit, layout, struct.unpack_from("<i", head, number_at)[0]
 
 
 def _natural(unit):
@@ -110,7 +110,7 @@ class Build:
         self.name = name
         self.folders = [f for f in folders if os.path.isdir(f)]
         self.archive, self.loose, self.pages = archive, loose or {}, pages
-        self._units = None
+        self._units = self._numbers = self._levels = None
 
     def close(self):
         """Let go of the archive's file."""
@@ -119,9 +119,23 @@ class Build:
 
     def units(self):
         if self._units is None:
-            found = _folder_units(self.folders[0]) if self.folders else {u for u, _ in _levels(self.archive)}
+            found = _folder_units(self.folders[0]) if self.folders else {u for u, _ in self._archive_levels()}
             self._units = sorted(found.union(self.loose), key=_natural)
         return self._units
+
+    def _archive_levels(self):
+        """[(unit, its number)] of the archive. Reads the head of each level, once."""
+        if self._levels is None:
+            self._levels = [(u, number) for u, _, number in _levels(self.archive)] if self.archive is not None else []
+        return self._levels
+
+    def unit_name(self, number):
+        """The room with this number, or None. A script names a room of another area by its number only.
+        The number is a hash of the name, but not in February: there only the level itself has it."""
+        if self._numbers is None:
+            self._numbers = {n: u for u, n in self._archive_levels()}
+            self._numbers.update((disc.hash_unit(u), u) for u in (self.units() if self.folders else self.loose))
+        return self._numbers.get(number)
 
     def read(self, path, unit=None):
         """The file at a game path (\\kain2\\...). `unit` is whose directory to look in first."""
@@ -173,7 +187,7 @@ def _disc_date(image):
         try:
             archive = archives.open_disc(image)
             try:
-                if any(layout for _, layout in _levels(archive)):
+                if any(layout for _, layout, _ in _levels(archive)):
                     _KNOWN[key] = archives.disc_date(image) or ""
             finally:
                 archive.close()

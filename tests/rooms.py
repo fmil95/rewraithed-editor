@@ -1,9 +1,13 @@
 """An invented room, built by code, for the tests. Nothing in it is from the game.
 
-Two groups: "floor", a square of two faces with three more textured faces on
-its corners, and "lift" (ID 5), one face that is stored moved by LIFT and
-shares two vertices with the floor. A third group (ID -1) has the trigger
-faces of one doorway. Pages: 4-, 8- and 16-bit.
+It has three groups. "floor" is a square of two faces with three more textured
+faces on its corners. "lift" (ID 5) is one face that is stored moved by LIFT and
+shares two vertices with the floor. The third one (ID -1) has the trigger faces
+of one doorway and of one trigger.
+
+The pages are 4-, 8- and 16-bit. The room also has a path, a marker, a plan
+marker, an effect, a camera key and two events. It has a sound only with
+`sound`: the prototypes have no such list.
 
 drm() writes the same room in the layout of three builds. The offsets are here
 a second time, and not taken from viewer/layouts.py: that is what is tested.
@@ -40,10 +44,39 @@ TEXTURES = [   # u0 v0 clut  u1 v1 tpage  u2 v2 attr
 NO_TEXTURE = 0xFFFF
 FACES = [(0, 1, 2, 0), (0, 2, 3, 1), (0, 1, 4, 2), (1, 2, 4, 3), (2, 3, 4, NO_TEXTURE), (3, 3, 0, 0),    # the floor
          (0, 1, 4, 4),                                                                                    # the lift
-         (5, 6, 7, "door"), (5, 7, 8, "door")]                                                            # the doorway
-TREES = [(0, 6, 0, (0, 0, 0)), (6, 1, 5, LIFT), (7, 2, -1, (0, 0, 0))]     # first face, faces, ID, offset
+         (5, 6, 7, "door"), (5, 7, 8, "door"), (0, 1, 3, "zone")]                                         # the doorway, the trigger
+TREES = [(0, 6, 0, (0, 0, 0)), (6, 1, 5, LIFT), (7, 3, -1, (0, 0, 0))]     # first face, faces, ID, offset
 INTROS = [("lamp", 1, 77, (10, 20, 0), 1024, (0, 0, 0), 0x80000001), ("lamp", 2, 78, (30, 20, 0), 0, (0, 0, -15), 0),
-          ("marker", 0, 79, (1, 1, 1), 0, (0, 0, 0), 0)]
+          ("marker", 0, 79, (1, 1, 1), 0, (0, 0, 0), 0), ("campath", 29, 80, (10, 20, 90), 0, (0, 0, 0), 0)]
+# UniqueID -> its path: (frames from the key before, place)
+PATHS = {78: [(0, (30, 20, 0)), (12, (35, 25, 5))], 80: [(0, (10, 20, 90)), (30, (60, 20, 90)), (45, (90, 80, 95))]}
+ZONE, UNIT, FAR, FARTHER = 8, 1234, 99, 1301        # the trigger's number. The rooms' own numbers: this one, the one behind the doorway, another
+SOUND = (4584, (70, 30, 10))
+PLAN = [((20, 80, 0), 1), ((40, 80, 0), 2)]
+CAMERAS = [((-500, 10, 300), 6, (50, 50, 0)), ((0, 0, 900), 6, (0, 0, 0))]
+EFFECTS = [("vmotest01", 4, (2, 3)), ("vmotest02", 8, (4, 1))]        # name, flags (8: it moves its vertices), vertices
+
+# events: number, things, [(condition, action)]. A script is a row of numbers, see words(): "@3" is a thing, ".50" an
+# attribute, "#7" a number, "?1" what line 1 has found
+EVENTS = [
+    (1, [("object", 77, UNIT), ("object", 80, UNIT), ("group", 5, UNIT), ("trigger", ZONE, UNIT), ("trigger", -5, UNIT), ("event", -3, UNIT),
+         ("room", 0, UNIT), ("effect", "VMOTEST01", UNIT), ("any", "lamp?", UNIT), ("trigger", DOOR, UNIT),
+         ("object", 900, FAR), ("event", 7, FARTHER), ("object", 4000, UNIT), ("trigger", 44, UNIT), ("object", SOUND[0], UNIT),
+         ("trigger", -4, FAR), ("room", 0, FAR), ("group", 77, UNIT), (9, 3, UNIT)],
+     [("6 5 @3 .50 #3 23 5 @5 .3 1 #207 21 5 7", "8 5 GAME .66 .73 @1 3 5 GAME .49 911 5 9"),
+      ("6 5 @4 .50 5 7", None),
+      (None, "8 5 @0 .5 .8 @0 .5 .8 #57 13 #23 15 3 5 @5 .26 5 9")]),
+    (-3, [("object", 78, UNIT)], [(None, "8 5 @0 .3 0 17 5 .500 8 5 ONCE 5 ?1 .13 5 13 5 @60 5 #9 12"), (None, None)]),
+]
+
+
+def words(script):
+    """The numbers of a script."""
+    out = []
+    for w in script.split():
+        kind = {"@": 1, ".": 2, "#": 12, "?": 30}.get(w[0])
+        out += [kind, int(w[1:])] if kind else [{"GAME": 28, "ONCE": 31}[w] if w.isalpha() else int(w)]
+    return tuple(out)
 
 
 def texels():
@@ -87,9 +120,10 @@ class July:
     stream_id = 0xF8
     terrain = 0x54
     fields = {"morph": 0x3C, "colours": 0x40, "trees": 0x44, "tree": 0x48, "signals": 0x50}
+    effects, cameras, loaded, water, events, plan, sounds = 0x8, 0x58, 0xBC, 0xC4, 0xDC, 0xE0, 0xE8
     texture, intro = 12, 0x4C
     lost = ()                       # signals that July does not have: (kind, words)
-    stream, end = 18, 15
+    stream, end, camera, shake = 18, 15, 3, 13
 
 
 class April(July):
@@ -97,12 +131,14 @@ class April(July):
     terrain = 0x5C
     fields = {"morph": 0x44, "colours": 0x48, "trees": 0x4C, "tree": 0x50, "signals": 0x58}
     lost = ((67, 1), (70, 0), (79, 3), (0, 1))
-    stream, end = 78, 60
+    stream, end, camera, shake = 78, 60, 15, 48
+    sounds = None
 
 
 class February(April):
     level, version, version_at, name, numbers, block, signals = 0x170, 0x3C204129, 0xE0, 0x90, 0x70, None, 0xC8
     stream_id = 0xE8
+    effects, cameras, loaded, water, events, plan = 0x8, 0x50, 0xB4, 0xBC, 0xD4, 0xD8
     texture, intro = 16, 0x50
     lost = ((67, 2), (69, 1), (70, 1), (34, 0))
 
@@ -120,7 +156,7 @@ def crm():
 
 
 def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=(), intros=INTROS, build="july",
-        move=(0, 0, 0), vertices=None, faces=FACES, textures=TEXTURES, short=0):
+        move=(0, 0, 0), vertices=None, faces=FACES, textures=TEXTURES, short=0, events=EVENTS, paths=PATHS, sound=False):
     """The room's level file. `at`: how far its doorway is moved. `more`: doorways
     without trigger faces, (door, to, at). `move`: how far all of it is moved.
     `short`: bytes that are missing at the end of the Level."""
@@ -135,7 +171,7 @@ def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=
     if b.block is not None:
         struct.pack_into("<hhhh", f.body, b.block, *BLOCK)
     struct.pack_into("<I", f.body, b.version_at, b.version)
-    struct.pack_into("<i", f.body, b.stream_id, 1234)
+    struct.pack_into("<i", f.body, b.stream_id, UNIT)
     for field in (0x2C, 0x3C, 0x40) if b.terrain > July.terrain else ():
         f.point(terrain + field, terrain)                   # what July's Terrain does not have
 
@@ -147,19 +183,60 @@ def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=
     moved = [away(tuple(a + b for a, b in zip(v, at)) if i > 4 else v) for i, v in enumerate(places)]
     block(0x1C, b"".join(pack("hhhHBBBB", *v, 0, *c, 0) for v, c in zip(moved, COLOURS)))
     other = b"".join(pack("i", kind) + pack("i", 60) * words for kind, words in b.lost)      # 60: as if it was an end mark
-    lists = (pack("ihh", 1 + len(b.lost), door, 0) + other + pack("iii", b.stream, door, 99) + _name(to) + pack("i", b.end) +
-             pack("ihhi", 0, 0, 0, b.end))
-    f.point(b.signals, block(b.fields["signals"], lists))
+    camera = f.add(b"".join(pack("12h", *away(p), number, 1, 2, 3, 0, *away(to_), 0) for p, number, to_ in CAMERAS))
+    struct.pack_into("<i", f.body, b.cameras, len(CAMERAS))
+    f.point(b.cameras + 4, camera)
+    door_list = pack("ihh", 1 + len(b.lost), door, 0) + other + pack("iii", b.stream, door, FAR) + _name(to) + pack("i", b.end)
+    zone = pack("ihh", 2, ZONE, 0) + pack("iii", b.shake, 3, 10) + pack("ii", b.camera, 0) + pack("i", b.end)
+    empty = pack("ihhi", 0, -1, 0, b.end)
+    unused = pack("ihhi", 0, 12, 0, b.end)          # no face leads to it
+    first = block(b.fields["signals"], door_list + zone + empty + unused)
+    f.point(b.signals, first)
     f.point(b.signals + 4, f.add(b""))
-    face_list = block(0x20, b"".join(pack("HHHBbHH", i, j, k, 0x44 if t == "door" else 0, 0, 0,
-                                          0 if t == "door" else t if t == NO_TEXTURE else b.texture * t)
+    f.point(first + len(door_list) + 8 + 12 + 4, camera + 0x18)
+    f.point(b.loaded, first + len(door_list + zone))
+    f.point(b.water, first + len(door_list + zone))
+    special = {"door": 0, "zone": len(door_list), NO_TEXTURE: NO_TEXTURE}
+    face_list = block(0x20, b"".join(pack("HHHBbHH", i, j, k, 0x44 if t in ("door", "zone") else 0, 0, 0,
+                                          special[t] if t in special else b.texture * t)
                                      for i, j, k, t in faces))
     start = block(0x34, b"".join(pack("BBHBBHBBH", *t).ljust(b.texture, b"\x77") for t in textures))
     f.point(terrain + 0x38, start + b.texture * len(textures))
     link = b.intro - July.intro
-    block(0x0C, b"".join(_name(n) + pack("ii", num, uid) + b"\x77" * link +
-                         (pack("4h4hiI", 0, 0, turn, 0, *away(p), 640, 0, flags).ljust(0x28, b"\0") + pack("6h", 0, 0, *sp, 0))
-                         for n, num, uid, p, turn, sp, flags in intros))
+    placed = block(0x0C, b"".join(_name(n) + pack("ii", num, uid) + b"\x77" * link +
+                                  (pack("4h4hiI", 0, 0, turn, 0, *away(p), 640, 0, flags).ljust(0x28, b"\0") + pack("6h", 0, 0, *sp, 0))
+                                  for n, num, uid, p, turn, sp, flags in intros))
+    for i, intro in enumerate(intros):
+        if intro[2] in paths:
+            keys = paths[intro[2]]
+            key = f.add(b"".join(pack("4h", frames, *away(p)).ljust(32, b"\0") for frames, p in keys))
+            spline, turns, multi = f.add(bytes(4) + pack("hBB", len(keys), 0, 1)), f.add(bytes(4) + pack("hBB", 2, 0, 1)), f.add(bytes(0x30))
+            f.point(spline, key)
+            f.point(turns, f.add(bytes(20)))
+            f.point(multi, spline)
+            if intro[2] == 78:
+                f.point(multi + 4, turns)
+            f.point(placed + b.intro * i + link + 0x38, multi)
+
+    struct.pack_into("<i", f.body, b.plan, len(PLAN))
+    f.point(b.plan + 4, f.add(b"".join(pack("4h", *away(p), number) for p, number in PLAN)))
+    if sound:
+        uid, p = SOUND
+        struct.pack_into("<i", f.body, b.sounds, 1)
+        place = f.add(pack("Ii", 0, uid) + bytes(12) + pack("4hii", *away(p), 0, 0, 0))
+        f.point(b.sounds + 4, place)
+        f.point(place, f.add(bytes((0xBE, 0xEF, 3, 0))))
+    struct.pack_into("<i", f.body, b.effects, len(EFFECTS))
+    effect = f.add(bytes(0x3C * len(EFFECTS)))
+    f.point(b.effects + 4, effect)
+    for i, (n, flags, which) in enumerate(EFFECTS):
+        o = effect + 0x3C * i
+        struct.pack_into("<Hhhhhh", f.body, o, flags, 0, 0, 0, 0, 40)
+        struct.pack_into("<i", f.body, o + 0x28, len(which))
+        # a vertex that moves has its place too, and one that only changes its light has another word
+        f.point(o + 0x2C, f.add(b"".join(pack("5h", v, *moved[v], 5) if flags & 8 else pack("2h", v, 5) for v in which)))
+        f.point(o + 0x38, f.add(_name(n)))
+    _events(f, b.events, events, pack)
 
     def doorway(number, to, at):
         corners = [away(tuple(a + b for a, b in zip(c, at))) for tri in QUAD for c in tri]
@@ -184,6 +261,38 @@ def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=
         struct.pack_into("<i", f.body, terrain + field, n)
     struct.pack_into("<i", f.body, b.numbers, len(intros))
     return f.file()
+
+
+def _events(f, field, events, pack):
+    """The events of a room, with the Level's pointer to them at `field`."""
+    kinds = {kind: i for i, kind in enumerate("object any event group room trigger effect".split(), 1)}
+    top = f.add(pack("i", len(events)) + bytes(4 * len(events)))
+    f.point(field, top)
+    for i, (number, things, actions) in enumerate(events):
+        o = f.add(pack("2hBB5h", number, len(things), len(actions), 0, 0, 0, 0, 0, 0).ljust(0x1C, b"\0"))
+        f.point(top + 4 + 4 * i, o)
+        lists = [f.add(bytes(4 * max(n, 1))) for n in (len(things), len(actions), len(actions))]
+        for k, at in enumerate(lists):
+            f.point(o + 0x10 + 4 * k, at)
+        for j, (kind, value, unit) in enumerate(things):
+            kind = kinds.get(kind, kind)
+            if kind == 1:
+                body = pack("hhii", kind, 0, unit, value)
+            elif kind == 7:
+                body = pack("hhi", kind, 0, unit) + value.encode().ljust(12, b"\0")
+            else:
+                body = pack("hhi", kind, 0 if kind == 2 else value, unit)
+            thing = f.add(body.ljust(20, b"\0"))
+            if kind == 2:
+                f.point(thing + 8, f.add(_name(value)))
+            f.point(lists[0] + 4 * j, thing)
+        for j, codes in enumerate(actions):
+            for at, script in zip(lists[1:], codes):
+                if script is not None:
+                    row = words(script)
+                    code = f.add(pack("HHI", len(row), 0, 0))
+                    f.point(code + 4, f.add(pack("%dh" % len(row), *row)))
+                    f.point(at + 4 * j, code)
 
 
 # --- an invented Remaster -----------------------------------------------------

@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import zlib
 
 import numpy as np
 
@@ -16,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 
 import rooms  # noqa: E402
-from viewer import archives, areas, atlas, compare, elements, layouts, scene, signals, sources  # noqa: E402
+from viewer import archives, areas, atlas, compare, elements, layouts, picture, scene, scripts, signals, sources, world  # noqa: E402
 import disc  # noqa: E402
 import drm  # noqa: E402
 import textures  # noqa: E402
@@ -30,7 +31,9 @@ def read(**kw):
 
 
 def things(room):
-    return [(e.key, e.label, e.place, e.spectral_place, e.turn, e.shape, e.props, e.links) for e in room.elements]
+    """All that is in a room. Not the other signals of its doorway: rooms.py gives the prototypes some that July does not know."""
+    return [(e.key, e.label, e.place, e.spectral_place, e.turn, e.shape, e.path, e.box, e.spectral_box, e.script,
+             {k: v for k, v in e.props.items() if (e.kind, k) != ("portal", "Fires")}, e.links) for e in room.elements]
 
 
 def rgba(c):
@@ -135,7 +138,10 @@ class Elements(unittest.TestCase):
         self.assertEqual((e.kind, e.label, e.place), ("portal", "Doorway to test2,4", (100, 50, 15)))
         self.assertEqual(e.shape, [tuple(t) for t in rooms.QUAD])
         self.assertEqual((e.props["Signal"], e.props["Flags"], e.props["Trigger faces"]), (3, 0x12, 2))
-        self.assertEqual(e.links, ["test2/portal:4"])
+        self.assertEqual(e.links, ["test2/portal:4", "event:1"])
+        self.assertNotIn("Fires", e.props)
+        self.assertEqual(self.one(read(build="april"), "portal:3").props["Fires"],
+                         ("Game value 60", "Sound effect", "Shards 60 60 60", "Hide object 60"))
 
     def test_a_doorway_without_a_record_is_shown(self):
         e = self.one(read(record=False), "portal:3")
@@ -151,6 +157,88 @@ class Elements(unittest.TestCase):
         self.assertEqual(bytes(room.level.drm.body[a.offset:a.offset + 4]), b"lamp")
         self.assertEqual(sum(e.kind == "object" for e in room.elements), 2)     # the marker is not one
 
+    def test_a_trigger(self):
+        room = read()
+        e = self.one(room, "trigger:8")
+        self.assertEqual((e.kind, e.label, e.number), ("trigger", "Trigger 8", 8))
+        self.assertEqual(e.shape, [tuple(rooms.VERTICES[i] for i in (0, 1, 3))])
+        self.assertEqual(e.place, (50, 50, 0))
+        self.assertEqual((e.props["Faces"], e.props["Fires"]), (1, ("Camera shake 3 10", "Camera (Camera key 6)")))
+        self.assertEqual(e.links, ["camkey:6~2", "event:1"])        # what a signal points at is found by its place in the file
+
+    def test_a_trigger_that_no_face_leads_to(self):
+        e = self.one(read(), "trigger:12")
+        self.assertEqual((e.label, e.place, e.shape, e.props["Faces"]), ("Trigger 12", None, None, 0))
+
+    def test_moments(self):
+        found = [(e.key, e.label, e.props["Fires"]) for e in read().elements if e.kind == "trigger" and e.name]
+        self.assertEqual(found, [("trigger:-4", "Room loaded", ()), ("trigger:-5", "Room entered", ()),       # -5: only a script has it
+                                 ("trigger:water in", "Into the water", ())])
+        self.assertEqual([e.key for e in read(events=()).elements if e.kind == "trigger" and e.name], ["trigger:-4", "trigger:water in"])
+
+    def test_a_path(self):
+        room = read()
+        e = self.one(room, "campath:80")
+        self.assertEqual((e.kind, e.name, e.label, e.number), ("campath", "campath", "campath #29", 29))
+        self.assertEqual((e.place, e.path), ((10, 20, 90), [(10, 20, 90), (60, 20, 90), (90, 80, 95)]))
+        self.assertEqual((e.props["Path keys"], e.props["Path frames"]), (3, 75))
+        self.assertNotIn("Turn keys", e.props)
+        lamp = self.one(room, "object:78")                          # a path of an object belongs to the object
+        self.assertEqual((lamp.path, lamp.props["Path frames"], lamp.props["Turn keys"]), ([(30, 20, 0), (35, 25, 5)], 12, 2))
+        self.assertIsNone(self.one(room, "object:77").path)
+
+    def test_a_path_that_cannot_be_read(self):
+        level = read().level
+        at = level.drm.ptr(level.terrain.intros[1].offset + 0x38)
+        spline = level.drm.ptr(at)
+        data = bytearray(rooms.drm())
+        struct.pack_into("<h", data, level.drm.header_size + spline + 4, 0x7FFF)
+        room = scene.from_files("test1", "tests", bytes(data), rooms.crm())
+        self.assertEqual([p for p in room.problems if "path" in p][0][:18], "lamp #2: its path ")
+        self.assertIsNone(self.one(room, "object:78").path)
+
+    def test_markers(self):
+        room = read(sound=True)
+        e = self.one(room, "marker:79")
+        self.assertEqual((e.label, e.place, e.path), ("marker #0", (1, 1, 1), None))
+        e = self.one(room, "plan:2")
+        self.assertEqual((e.label, e.place), ("Plan marker 2", (40, 80, 0)))
+        e = self.one(room, "sound:4584")
+        self.assertEqual((e.label, e.place, e.props["Sounds"], e.links), ("Sound 4584", (70, 30, 10), 3, ["event:1"]))
+
+    def test_groups_and_effects_have_a_box(self):
+        room = read()
+        e = self.one(room, "group:5")
+        self.assertEqual((e.label, e.box, e.spectral_box), ("Moving group 5", ((1000, 0, 500), (1100, 50, 580)), ((1000, 0, 500), (1100, 50, 620))))
+        self.assertEqual((e.place, e.props["Faces"]), ((1050, 25, 540), 1))
+        self.assertEqual([x.key for x in room.elements if x.kind == "group"], ["group:5"])      # not the floor, not the trigger faces
+        a, b = self.one(room, "effect:vmotest01"), self.one(room, "effect:vmotest02")
+        self.assertEqual((a.box, a.spectral_box), (((0, 100, 0), (100, 100, 0)), ((0, 92, 0), (107, 100, 9))))
+        self.assertEqual((b.box, b.spectral_box), (((50, 0, 0), (100, 50, 80)), ((50, 0, 0), (100, 50, 120))))
+        self.assertEqual((a.props["Changes"], b.props["Changes"], a.props["Vertices"]), ("light", "places", 2))
+
+    def test_camera_keys(self):
+        a, b = (self.one(read(), k) for k in ("camkey:6", "camkey:6~2"))
+        self.assertEqual((a.label, a.place, a.path), ("Camera key 6", (-500, 10, 300), [(-500, 10, 300), (50, 50, 0)]))
+        self.assertEqual((b.place, b.links), ((0, 0, 900), ["trigger:8"]))
+
+    def test_find(self):
+        found = read().elements
+        self.assertEqual(elements.find(found, "group:5").key, "group:5")
+        self.assertEqual(elements.find(found, "object:80").key, "campath:80")       # another room cannot know what it is
+        self.assertEqual(elements.find(found, "trigger:3").key, "portal:3")         # a doorway is a trigger too
+        self.assertIsNone(elements.find(found, "object:5"))
+        self.assertIsNone(elements.find(found, ""))
+
+    def test_a_list_that_is_too_long(self):
+        for field, kind in ((0x58, "camera keys"), (0xE0, "plan markers"), (8, "effects"), (0xE8, "sounds")):
+            for count in (-1, 0x7FFFFFFF):
+                data = bytearray(rooms.drm())
+                struct.pack_into("<i", data, 2048 + field, count)
+                room = scene.from_files("test1", "tests", bytes(data), rooms.crm())
+                self.assertEqual([p.split(":")[0] for p in room.problems], [kind] )
+                self.assertTrue(any(e.kind == "event" for e in room.elements))
+
     def test_links_go_both_ways(self):
         a, b = (elements.Element("object", k, k, 0) for k in ("a", "b"))
         for _ in range(2):
@@ -161,6 +249,120 @@ class Elements(unittest.TestCase):
     def test_equal_numbers_get_their_own_keys(self):
         same = [elements.Element("object", "object:1", "x", 0) for _ in range(3)]
         self.assertEqual([e.key for e in elements._unique(same)], ["object:1", "object:1~2", "object:1~3"])
+
+
+SCRIPT = """\
+event 1
+when [0]
+    trigger 8.CROSSED != 3
+    event -3.VARIABLE(1) < 207
+do [0]
+    GAME.CAMERA.SETFOCUS = campath #29
+    GAME.TIMER(911)
+when [1]
+    room entered.CROSSED
+do [2]
+    lamp #1.POSITION.Z = (lamp #1.POSITION.Z + 57) * 23
+    event -3.CALL"""
+
+
+class Scripts(unittest.TestCase):
+    def one(self, room, key="event:1"):
+        return next(e for e in room.elements if e.key == key)
+
+    def test_the_text(self):
+        self.assertEqual(self.one(read()).script, SCRIPT)
+
+    def test_what_has_no_name_or_is_not_whole(self):
+        self.assertEqual(self.one(read(), "event:-3").script.split("\n"), [
+            "event -3", "do [0]", "    lamp #2.VARIABLE(0)++", "    .<500> <8>", "    ONCE", "    found 1.START", "    <13>", "    <thing 60>",
+            "    9 <12>"])
+
+    def test_operators(self):
+        def line(*words):
+            return scripts.statements(words, ["a", "b"])
+        a, b = (1, 0), (1, 1)
+        for number, sign in ((3, "="), (4, "=="), (13, "+"), (14, "-"), (15, "*"), (16, "/"), (19, ">"), (20, ">="), (21, "<"), (22, "<="),
+                             (23, "!="), (24, "%"), (32, "&")):
+            self.assertEqual(line(*a, *b, number, 5), ["a %s b" % sign])
+        self.assertEqual(line(*a, 18, 5), ["a--"])
+        self.assertEqual(line(17, 5), ["<17>"])
+        self.assertEqual(line(28, 2, 0x5D, 1, 2, 5, 29, 2, 4, 5), ["GAME.SHAKE(1, 2)", "PLAYER.DESTROY"])
+        self.assertEqual(line(*a, *b, 12, 3, 14, 14, 5), ["a - (b - 3)"])
+        self.assertEqual(line(*a, *b, 13, 2, 6, 5), ["(a + b).X"])
+        self.assertEqual(line(*a, *b, 5), ["a b"])                          # one is left over: both are shown
+        self.assertEqual(line(5, 5), ["<empty>", "<empty>"])
+        self.assertEqual(line(), [])
+
+    def test_the_data_of_attributes(self):
+        for count, names in ((0, "TIME X CAMERA RAZ_MANA"), (1, "VARIABLE SPHERE MOVEZSNAP WATERMOVEZSNAP TIMER MOVETOROLL SOUND"),
+                             (2, "CYLINDER SETCLIP MOVEZ WATERMOVEZ SCREENWIPE RANDOM SHAKE SET_VOLUME SET_PITCH"), (3, "BOX"), (4, "PAD_SHOCK")):
+            for name in names.split():
+                data = range(70, 70 + count)
+                want = "GAME.%s%s 9" % (name, "(%s)" % ", ".join(map(str, data)) if count else "")
+                self.assertEqual(scripts.statements((28, 2, scripts.ATTRIBUTES.index(name), *data, 12, 9, 5), []), [want])
+        self.assertEqual((scripts.ATTRIBUTES[1], scripts.ATTRIBUTES[0x32], scripts.ATTRIBUTES[0xAA]), ("TIME", "CROSSED", "RAZ_MANA"))
+
+    def test_objects_by_name(self):
+        def one(unit):
+            event = self.one(read(events=[(1, [("any", "lamp?", unit)], [(None, "8 5 @0 5 9")])]))
+            return event.links, event.script.split("\n")[2].strip()
+        self.assertEqual(one(rooms.UNIT), (["object:77", "object:78"], "any lamp"))
+        self.assertEqual(one(63), (["object:77", "object:78"], "any lamp"))         # 63: in any room
+        self.assertEqual(one(rooms.FAR), ([], "any lamp in test2"))
+
+    def test_a_moment_of_another_room(self):
+        self.assertNotIn("trigger:-2", [e.key for e in read(events=[(1, [("trigger", -2, rooms.FAR)], [])]).elements])
+
+    def test_the_first_and_the_last_word(self):
+        def lines(condition, action):
+            return scripts.text(scripts.Event(4, 0, [], [(condition, action)]), []).split("\n")[1:]
+        self.assertEqual(lines((6, 5, 28, 5, 7), (8, 5, 29, 5, 9)), ["when [0]", "    GAME", "do [0]", "    PLAYER"])
+        self.assertEqual(lines((6, 28, 5, 7), (8, 5, 5, 9)), ["when [0]", "    GAME", "do [0]", "    <empty>"])
+        self.assertEqual(lines((28, 5, 7), (8, 5, 12, 9)), ["when [0]", "    GAME", "    <7>", "do [0]", "    <12>"])
+        self.assertEqual(lines((), (8,)), ["when [0]", "do [0]"])
+
+    def test_links(self):
+        room = read()
+        e = self.one(room)
+        self.assertEqual(e.links, ["object:77", "campath:80", "group:5", "trigger:8", "trigger:-5", "event:-3", "effect:vmotest01", "object:78",
+                                   "portal:3", "test2/object:900", "test2/trigger:-4", "test2/"])
+        self.assertEqual((e.props["Things"], e.props["Actions"]), (19, 3))
+        self.assertEqual(e.props["Not found"], ("object 4000", "trigger 44", "object 4584", "group 77"))
+        for key in e.links:
+            if "/" not in key:
+                self.assertIn("event:1", self.one(room, key).links, key)
+        self.assertEqual(self.one(read(sound=True)).props["Not found"], ("object 4000", "trigger 44", "group 77"))
+        self.assertNotIn("Not found", self.one(room, "event:-3").props)
+
+    def test_another_room(self):
+        def text(room):
+            words = (6, 5, *(w for i in range(10, 19) for w in (1, i)), 5, 7)
+            level = room.level
+            event = next(x for x in scripts.read(level, []) if x.number == 1)
+            event.actions = [(words, None)]
+            return scripts.text(event, scripts.names(event, room.elements, level, {99: "test2"}.get)[0]).split("\n")[2].strip()
+        self.assertEqual(text(read()), "object 900 in test2 event 7 in room 1301 object 4000 (not found) trigger 44 (not found) "
+                                       "object 4584 (not found) room loaded in test2 room test2 group 77 (not found) thing 3 of type 9")
+        asked = []
+        room = scene.from_files("test1", "tests", rooms.drm(), rooms.crm(), unit_name=lambda n: asked.append(n) or "test9")
+        self.assertIn("test9/event:7", self.one(room).links)
+        self.assertEqual(asked, [rooms.FARTHER])                    # the doorway names the other one
+
+    def test_a_bad_event(self):
+        good = read()
+        d = good.level.drm
+        at = d.ptr(d.ptr(0xDC) + 4)
+        for offset, value in ((2, 0x7FFF), (0x10, 0x7FFFFF), (0x14, 0x7FFFFF)):
+            data = bytearray(rooms.drm())
+            struct.pack_into("<I" if offset > 2 else "<h", data, d.header_size + at + offset, value)
+            room = scene.from_files("test1", "tests", bytes(data), rooms.crm())
+            self.assertEqual([p.split(":")[0] for p in room.problems], ["event 1"], hex(offset))
+            self.assertEqual([e.key for e in room.elements if e.kind == "event"], ["event:-3"])
+
+    def test_a_room_without_events(self):
+        room = read(events=())
+        self.assertEqual(([e for e in room.elements if e.kind == "event"], room.problems), ([], []))
 
 
 class OldLayouts(unittest.TestCase):
@@ -185,9 +387,15 @@ class OldLayouts(unittest.TestCase):
             body = drm.Drm(rooms.drm(build=build)).body
             room = read(build=build)
             for e in room.elements:
-                start = b"lamp" if e.kind == "object" else rooms.OTHER_SIDE.encode()
-                self.assertEqual(bytes(body[e.offset:e.offset + len(start)]), start, (build, e.key))
-                self.assertEqual(struct.unpack_from("<i", body, e.offset + 0x10)[0], e.number, (build, e.key))
+                start = {"portal": rooms.OTHER_SIDE, "object": "lamp", "marker": "marker", "campath": "campath"}.get(e.kind)
+                if start:
+                    self.assertEqual(bytes(body[e.offset:e.offset + len(start)]), start.encode(), (build, e.key))
+                    self.assertEqual(struct.unpack_from("<i", body, e.offset + 0x10)[0], e.number, (build, e.key))
+                elif e.kind == "event":
+                    self.assertEqual(struct.unpack_from("<h", body, e.offset)[0], e.number)
+                elif e.kind == "camkey":
+                    self.assertEqual(struct.unpack_from("<3h", body, e.offset), e.place)
+            self.assertEqual({e.kind for e in room.elements}, set(elements.KINDS) - {"sound"})
 
     def test_a_field_that_the_file_does_not_have(self):
         source = layouts.read(rooms.drm(build="february"), rooms.crm())
@@ -234,7 +442,13 @@ class Signals(unittest.TestCase):
             found, at = signals.read(d, at, table)
             self.assertEqual([k for k, _ in found], [k for k, _ in form.lost] + [form.stream])      # none is left out
             self.assertEqual(d.cstr(found[-1][1] + 8), rooms.OTHER_SIDE)
-            self.assertEqual(signals.read(d, at, table), ([], end))
+            found, at = signals.read(d, at, table)
+            self.assertEqual([signals.text(d, k, p, table) for k, p in found], ["Camera shake 3 10", "Camera (0x%x)" % d.s32(found[1][1])])
+            for _ in range(2):
+                found, at = signals.read(d, at, table)
+                self.assertEqual(found, [])
+            self.assertEqual(at, end)
+            self.assertEqual(len(table.names), len(table.lengths))
 
     def test_a_list_that_cannot_be_read(self):
         def read(*words):
@@ -270,7 +484,11 @@ class Damage(unittest.TestCase):
     def test_any_damage_is_a_room_error_or_a_room(self):
         for build, times in (("july", 600), ("april", 300), ("february", 300)):
             with self.subTest(build):
-                self.assertGreater(self.damage(rooms.drm(build=build), times), times // 6)
+                self.assertGreater(self.damage(rooms.drm(build=build, sound=build == "july"), times), times // 6)
+        # each reader has met a damaged room, and the rest of that room was still there
+        self.assertLessEqual({"path", "event", "sounds", "plan markers", "effects", "camera keys", "trigger lists", "face"}, self.met)
+
+    met = set()
 
     def damage(self, good, times):
         bad, rng = 0, random.Random(2)
@@ -280,12 +498,18 @@ class Damage(unittest.TestCase):
                 del data[rng.randrange(len(data)):]
             else:
                 for _ in range(rng.randint(1, 3)):
-                    struct.pack_into("<I", data, rng.randrange(2048 if n % 3 == 1 else 0, len(data) - 4) & ~3,
+                    # anywhere, in the data, or in the Level, which has the counts of all lists
+                    first, last = rng.choice(((0, len(data) - 4), (2048, len(data) - 4), (2048, 2048 + 0x100)))
+                    struct.pack_into("<I", data, rng.randrange(first, last) & ~3,
                                      rng.choice((0, 1, 0x7FFFFFFF, 0xFFFFFFFF, rng.getrandbits(32), rng.randrange(4000))))
             try:
-                scene.from_files("test1", "tests", bytes(data), rooms.crm())
+                room = scene.from_files("test1", "tests", bytes(data), rooms.crm())
             except scene.RoomError:
                 bad += 1
+                continue
+            for p in room.problems:
+                head = p.split(":")[0]
+                self.met.add("path" if ": its path " in p else head.split()[0] if head.startswith(("event ", "face ")) else head)
         return bad
 
 
@@ -355,6 +579,14 @@ class Sources(unittest.TestCase):
         self.assertEqual(scene.load_room(build, "test7").portals[0].MSignalID, rooms.DOOR)
         self.assertEqual(self.open("retail").read_unit("test1"), rooms.drm("test1"))
 
+    def test_the_name_of_a_room_from_its_number(self):
+        self.game.file("disc", "game.bin", data=image({"test7": rooms.drm("test7")}))
+        self.game.add("lost", "test1")
+        self.game.file("lost", "index.txt")
+        build = self.open("lost")
+        self.assertEqual(build.unit_name(disc.hash_unit("test1")), "test1")
+        self.assertEqual(build.unit_name(rooms.UNIT), "test7")              # what the folders lack is the disc's
+        self.assertIsNone(build.unit_name(5))
 
     def test_the_prototypes_discs(self):
         flat = {disc.level_path("test1"): rooms.drm("test1", build="february"), disc.level_path("test2"): rooms.drm("other2"),
@@ -377,6 +609,8 @@ class Sources(unittest.TestCase):
         self.assertEqual((things(room), room.problems), (things(read()), []))
         with self.assertRaises(sources.BuildError):
             self.open("1999-02-04").read_unit("test3")
+        self.assertEqual(self.open("1999-02-04").unit_name(rooms.UNIT), "test1")        # there the level has the number, not a hash
+        self.assertIsNone(self.open("1999-02-04").unit_name(5))
 
     def test_the_date_of_a_prototype(self):
         g, day = self.game, lambda *date: image({"test1": rooms.drm("test1")}, date)        # noqa: E731
@@ -540,10 +774,11 @@ class Compare(unittest.TestCase):
         self.assertEqual((off.move.tolist(), off.common), ([0, 0, 0], 6))
         faces = compare.faces(a, b, off.move)
         self.assertEqual((faces.same, faces.first.any(), faces.second.any()), (6, False, False))
-        self.assertEqual(self.changes(a, b), [])
+        fires = ["Fires: none to Game value 60, Sound effect, Shards 60 60 60, Hide object 60"]
+        self.assertEqual(self.changes(a, b), [("changed", "portal:3", fires)])
 
     def test_a_room_that_was_moved(self):
-        a, b = read(), read(move=(-40, 7, 300), build="february")
+        a, b = read(build="february"), read(move=(-40, 7, 300), build="february")
         off = compare.offset(a, b)
         self.assertEqual((off.move.tolist(), off.common), ([-40, 7, 300], 6))
         self.assertEqual(self.changes(a, b), [])
@@ -615,7 +850,60 @@ class Compare(unittest.TestCase):
 
     def test_doorways(self):
         self.assertEqual(self.changes(read(), read(to="test2,9")), [("changed", "portal:3", ["Leads to: test2,4 to test2,9"])])
-        self.assertEqual(self.changes(read(), read(to="test5,4")), [("added", "portal:3", []), ("removed", "portal:3", [])])
+        self.assertEqual(self.changes(read(events=()), read(events=(), to="test5,4")), [("added", "portal:3", []), ("removed", "portal:3", [])])
+
+    def test_scripts(self):
+        (number, things, actions), other = rooms.EVENTS
+        timer = [(actions[0][0], actions[0][1].replace("911", "60"))] + actions[1:]
+        self.assertEqual(self.changes(read(), read(events=[(number, things, timer), other])),
+                         [("changed", "event:1", ["- GAME.TIMER(911)", "+ GAME.TIMER(60)"])])
+        more = (7, [], [(None, "8 5 GAME .4 5 9")])
+        self.assertEqual(self.changes(read(), read(events=[*rooms.EVENTS, more])), [("added", "event:7", [])])
+        self.assertEqual(self.changes(read(events=[more]), read(events=[(9, *more[1:])])),        # another number, the same script
+                         [("changed", "event:9", ["- event 7", "+ event 9"])])
+        self.assertEqual(self.changes(read(events=[more]), read(events=[(9, [], [])])), [("added", "event:9", []), ("removed", "event:7", [])])
+
+    def test_ids_of_things_that_have_no_name(self):
+        (number, things, actions), other = rooms.EVENTS
+        text = [(None, "8 5 @10 @12 5 9")]
+        renumbered = [(k, v + 5 if k == "object" and v in (900, 4000) else v, unit) for k, v, unit in things]
+        self.assertEqual(self.changes(read(events=[(1, things, text)]), read(events=[(1, renumbered, text)])), [])
+        a, b = (read(events=[(1, [("object", 4584, rooms.UNIT)], [(None, "8 5 @0 .13 5 9")])], sound=True) for _ in range(2))
+        for e in b.elements:                    # the same sound, with this build's number
+            e.label, e.script = e.label.replace("4584", "4581"), e.script.replace("4584", "4581")
+        self.assertEqual(self.changes(a, b), [])
+
+    def test_paths(self):
+        path = rooms.PATHS[80]
+
+        def against(keys, **kw):
+            return self.changes(read(events=()), read(events=(), paths={**rooms.PATHS, 80: keys}, **kw))
+        self.assertEqual(against(path), [])
+        self.assertEqual(against(path, move=(5, 0, 9)), [])
+        self.assertEqual(against([path[0], (30, (61, 21, 90)), path[2]]), [])                     # rounding
+        self.assertEqual(against([path[0], (30, (70, 20, 90)), path[2]]), [("changed", "campath:80", ["1 of 3 places of the path moved"])])
+        self.assertEqual(against(path[:2]), [("changed", "campath:80", ["Path keys: 3 to 2", "Path frames: 75 to 30"])])
+        away = [(f, (x + 40, y, z)) for f, (x, y, z) in path]
+        intros = [(*i[:3], (50, 20, 90), *i[4:]) if i[2] == 80 else i for i in rooms.INTROS]
+        self.assertEqual(against(away, intros=intros), [("moved", "campath:80", ["by 40 0 0"])])
+
+    def test_a_group_of_another_size(self):
+        lower = [(*v[:2], 60) if i == 4 else v for i, v in enumerate(rooms.VERTICES)]
+        found = [c for c in self.changes(read(events=()), read(events=(), vertices=lower)) if c[1] == "group:5"]
+        self.assertEqual(found, [("moved", "group:5", ["by 0 0 -10"]), ("changed", "group:5", ["Size: 100 50 80 to 100 50 60"])])
+
+    def test_things_without_a_number(self):
+        a, b = ([elements.Element("camkey", "camkey:%d" % i, "", 0, "", None, place=(x, 0, 0)) for i, x in enumerate(places)]
+                for places in ((0, 500), (490, 10)))
+        self.assertEqual([(x.key, y.key) for x, y in compare._pairs(a, b, (0, 0, 0))[0]], [("camkey:0", "camkey:1"), ("camkey:1", "camkey:0")])
+
+    def test_the_order_is_by_number(self):
+        found = self.changes(read(events=[]), read(events=[(10, [], []), (2, [], [])]))
+        self.assertEqual([key for _, key, _ in found], ["event:2", "event:10"])
+
+    def test_moments(self):
+        used = [(1, [("trigger", -2, rooms.UNIT)], [])]
+        self.assertEqual(self.changes(read(events=used), read(events=[(1, [], [])])), [("removed", "trigger:-2", [])])
 
 
 class Join(unittest.TestCase):
@@ -650,6 +938,159 @@ class Join(unittest.TestCase):
         problems = []
         self.assertEqual(len(list(scene.join(self.build, "test6", 9, problems))), 1)
         self.assertIn("test9", problems[0])
+
+
+class Pictures(unittest.TestCase):
+    def rows(self, data):
+        """(width, height, the kind of its colours, its bytes) of a .png without filters. Also checks each part's sum."""
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+        at, parts = 8, {}
+        while at < len(data):
+            size, kind = struct.unpack_from(">I4s", data, at)
+            body = data[at + 8:at + 8 + size]
+            self.assertEqual(struct.unpack_from(">I", data, at + 8 + size)[0], zlib.crc32(kind + body))
+            parts[kind] = parts.get(kind, b"") + body
+            at += 12 + size
+        self.assertEqual(list(parts), [b"IHDR", b"IDAT", b"IEND"])
+        w, h, depth, colours, *rest = struct.unpack(">IIBBBBB", parts[b"IHDR"])
+        self.assertEqual((depth, rest), (8, [0, 0, 0]))
+        return w, h, colours, zlib.decompress(parts[b"IDAT"])
+
+    def test_in_memory(self):
+        a = np.arange(2 * 3 * 4, dtype="u1").reshape(2, 3, 4)
+        self.assertEqual(self.rows(picture.png(a)), (3, 2, 6, b"\0" + bytes(range(12)) + b"\0" + bytes(range(12, 24))))
+
+    def test_a_file_in_bands(self):
+        a = np.arange(5 * 2 * 3, dtype="u1").reshape(5, 2, 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a.png")
+            picture.write_png(path, 2, 5, iter([a[:2], a[2:]]))
+            with open(path, "rb") as f:
+                self.assertEqual(self.rows(f.read()), (2, 5, 2, b"".join(b"\0" + r.tobytes() for r in a)))
+            self.assertRaises(ValueError, picture.write_png, path, 2, 5, [a[:2]])
+            self.assertRaises(ValueError, picture.write_png, path, 3, 5, [a])
+
+    def test_a_room_without_its_elements(self):
+        whole, bare = read(), scene.from_files("test1", "tests", rooms.drm(), rooms.crm(), elements=False)
+        self.assertEqual((bare.elements, bare.portals), ([], whole.portals))
+        self.assertTrue((bare.uv() == whole.uv()).all() and (bare.positions["spectral"] == whole.positions["spectral"]).all())
+
+
+class World(unittest.TestCase):
+    """Rooms by their doorways alone. `rooms.drm` gives each room its corners from (0, 0, 0) to (1000, 1000, 580) or so."""
+
+    def read(self, **units):
+        """{unit: Doors} of rooms: name -> [(door, to, at)]."""
+        return {u: world.from_file(u, rooms.drm(u, record=False, more=doors)) for u, doors in units.items()}
+
+    def test_the_same_doorways_as_the_whole_room(self):
+        for build in rooms.BUILDS:
+            data = rooms.drm(build=build, more=[(5, "test3,1", (0, 900, 0))], move=(7, -8, 9))
+            whole = scene.from_files("test1", build, data, rooms.crm())
+            doors = world.from_file("test1", data)
+            self.assertEqual(doors.portals, whole.portals, build)
+            all_of_them = np.array([(v.x, v.y, v.z) for v in whole.level.terrain.vertices])
+            self.assertEqual((doors.low.tolist(), doors.high.tolist()), (all_of_them.min(0).tolist(), all_of_them.max(0).tolist()))
+
+    def test_a_room_that_cannot_be_read(self):
+        data = bytearray(rooms.drm())
+        body = drm.Drm(bytes(data)).header_size
+        terrain = body + struct.unpack_from("<I", data, body)[0]
+        struct.pack_into("<i", data, terrain + world.COUNT, -1)
+        for bad in (bytes(data), bytes(data[:3000]), b"", b"\xff" * 5000):
+            self.assertRaises(scene.RoomError, world.from_file, "test1", bad)
+
+    def test_the_places_are_those_of_join(self):
+        r = self.read(test1=[(3, "TEST2,4", (0, 0, 0))], test2=[(4, "test1,3", (500, -20, 6)), (5, "test3,1", (0, 900, 0))],
+                      test3=[(1, "test2,5", (0, 0, 70))])
+        w = world.layout(r, "test1")
+        self.assertEqual({u: p.tolist() for u, p in w.places.items()}, {"test1": [0, 0, 0], "test2": [-500, 20, -6], "test3": [-500, 920, -76]})
+        self.assertEqual((w.parts, w.gaps), ([["test1", "test2", "test3"]], []))
+        middle = world.layout(r)                    # without a start: from the room in the middle
+        self.assertEqual({u: p.tolist() for u, p in middle.places.items()}, {"test2": [0, 0, 0], "test1": [500, -20, 6], "test3": [0, 900, -70]})
+        self.assertEqual(w.next_to("test2"), ["test1", "test3"])
+
+    def test_a_way_around_that_does_not_close(self):
+        ring = dict(test1=[(1, "test2,1", (0, 0, 0)), (2, "test3,2", (0, 0, 0))],
+                    test2=[(1, "test1,1", (100, 0, 0)), (2, "test3,1", (0, 0, 0))],
+                    test3=[(1, "test2,2", (0, 40, 0)), (2, "test1,2", (30, 0, 5))])
+        w = world.layout(self.read(**ring), "test1")
+        self.assertEqual([(g.first, g.second) for g in w.gaps], [(("test2", 2), ("test3", 1))])
+        self.assertEqual(w.gaps[0].move.tolist(), [100 - 30, 40, -5])
+        for off, count in ((0, 0), (world.LOOSE, 0), (world.LOOSE + 1, 1)):
+            ring["test3"] = [(1, "test2,2", (-100, 0, 0)), (2, "test1,2", (0, -off, 0))]
+            self.assertEqual(len(world.layout(self.read(**ring), "test1").gaps), count, off)
+
+    def test_a_doorway_past_the_end_of_the_numbers(self):
+        # the game's places are 16-bit numbers: the low corner of such a doorway is at their other end
+        r = self.read(test1=[(1, "test2,1", (0, 0, 0))], test2=[(1, "test1,1", (0, 0, 0))])
+        p = r["test2"].portals[0]
+        want = world.layout(r, "test1").places["test2"].tolist()
+        p.min, p.max = (65436, *p.min[1:]), (p.max[0], *p.max[1:])
+        self.assertEqual(world.layout(r, "test1").places["test2"].tolist(), [want[0] + 200, *want[1:]])
+        self.assertEqual(world.layout(r, "test2").places["test1"].tolist(), [-want[0] - 200, *want[1:]])
+        self.assertEqual(world.layout(r, "test1").gaps, [])
+
+    def test_a_doorway_without_a_way_back(self):
+        r = self.read(test1=[(1, "test2,9", (0, 0, 0))], test2=[(1, "test3,1", (0, 0, 0))], test3=[(1, "test2,1", (0, 0, 0))],
+                      test4=[(1, "test3,1", (50, 0, 0))], test5=[(1, "nowhere1,1", (0, 0, 0)), (2, "warpgate,1", (0, 0, 0))])
+        w = world.layout(r)
+        self.assertEqual([sorted(p) for p in w.parts], [["test2", "test3", "test4"], ["test1"], ["test5"]])
+        self.assertEqual((w.places["test4"] - w.places["test3"]).tolist(), [-50, 0, 0])
+        w = world.layout(r, "test4")                # also from the side that has no way in
+        self.assertEqual((w.places["test3"].tolist(), sorted(w.parts[0])), ([50, 0, 0], ["test2", "test3", "test4"]))
+        self.assertEqual((w.next_to("test5"), w.gaps), ([], []))
+        # the doorway that it names is there, and leads to another room: that is no gap
+        r = self.read(test1=[(1, "test2,1", (0, 0, 0)), (2, "test2,2", (500, 0, 0)), (3, "test1,3", (0, 0, 0))],
+                      test2=[(1, "test1,1", (0, 0, 0)), (2, "test3,1", (0, 0, 0))], test3=[(1, "test2,2", (0, 0, 0))])
+        w = world.layout(r, "test1")
+        self.assertEqual((w.gaps, w.next_to("test1")), ([], ["test2"]))
+
+    def test_a_way_back_goes_first(self):
+        # test4 has a doorway to a doorway of test1 that leads to test2. Its place comes from test3, where both lead to each other
+        r = self.read(test1=[(1, "test2,1", (0, 0, 0))], test2=[(1, "test1,1", (0, 0, 0)), (2, "test3,1", (0, 0, 0))],
+                      test3=[(1, "test2,2", (0, 0, 0)), (2, "test4,2", (0, 0, 0))],
+                      test4=[(1, "test1,1", (70, 0, 0)), (2, "test3,2", (30, 0, 0))])
+        self.assertEqual(world.layout(r, "test1").places["test4"].tolist(), [-30, 0, 0])
+
+    def test_parts_stand_beside_the_map(self):
+        pair = lambda a, b: {a: [(1, b + ",1", (0, 0, 0))], b: [(1, a + ",1", (0, 0, 0))]}      # noqa: E731
+        r = self.read(test1=[(1, "test2,1", (0, 0, 0))], test2=[(1, "test1,1", (0, 0, 0)), (2, "test3,1", (0, 0, 0))],
+                      test3=[(1, "test2,2", (0, 0, 0))], **pair("test4", "test5"), test6=[], test7=[])
+        w = world.layout(r)
+        self.assertEqual([len(p) for p in w.parts], [3, 2, 1, 1])
+        self.assertEqual(sorted(w.places), sorted(r))
+        boxes = [w.box(p) for p in w.parts]
+        for i, (low, high) in enumerate(boxes):
+            for a, b in boxes[:i]:
+                self.assertTrue((low[:2] >= b[:2] + world.BESIDE).any() or (a[:2] >= high[:2] + world.BESIDE).any(), (i, boxes))
+            self.assertGreaterEqual(low[0], boxes[0][1][0] + world.BESIDE if i else low[0])
+            self.assertLessEqual(abs((low + high - boxes[0][0] - boxes[0][1])[2]), 1)
+        self.assertEqual(world.layout({}).places, {})
+
+    def test_the_parts_are_in_columns(self):
+        def room(unit, width, height):
+            return world.Doors(unit, [], np.zeros(3, int), np.array([width, height, 10]))
+        first = [room("test1", 100, 20000)]
+        sizes = [(9000, 7000), (500, 7000), (300, 99000), (400, 5000), (200, 5000)]
+        w = world.layout({r.unit: r for r in first + [room("test%d" % (i + 2), *s) for i, s in enumerate(sizes)]})
+        self.assertEqual([tuple(w.places["test%d" % (i + 2)][:2] - (100, 20000)) for i in range(5)],
+                         [(6000, -7000), (6000, -20000), (21000, -99000), (27300, -5000), (27300, -16000)])
+        low = world.layout({"test1": room("test1", 100, 50), "test2": room("test2", 10, 70)})
+        self.assertEqual(low.places["test2"][:2].tolist(), [6100, -20])         # higher than the map: still the first column
+
+    def test_all_rooms_of_a_build(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        g = Game(folder.name)
+        g.file("lost", "index.txt")
+        g.add("lost", "test1", door=3, to="test2,4")
+        g.add("lost", "test2", door=4, to="test1,3")
+        g.file("lost", "kain2", "area", "test", "bin", "test3.drm", data=b"broken")
+        problems = []
+        found = dict(world.read(sources.open_build("lost", g.path), problems))
+        self.assertEqual((list(found), found["test3"], len(problems)), (["test1", "test2", "test3"], None, 1))
+        self.assertIn("test3", problems[0])
 
 
 JULY_14 = (1999, 7, 14)

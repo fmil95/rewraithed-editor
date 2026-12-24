@@ -2,7 +2,8 @@
 
 Two add-ons for Soul Reaver's levels:
 
-* **The viewer** shows any room, in every version of the game that you have. It never writes a file.
+* **The viewer** shows any room, in every version of the game that you have, or all of them on one map.
+  It never changes a file of the game.
 * **The level editor** changes a room and puts it into the game. It never changes your disc.
 
 ## Setup (once)
@@ -47,7 +48,18 @@ Rewraithed/
 
 ## The viewer
 
-1. With the mouse over the 3D view, press **N** and click **Maps**.
+Rewraithed Editor starts in the viewer's own window. In your own Blender, press **N** over the 3D view, click the
+**Viewer** tab and press **Viewer Layout**. It makes a workspace *Viewer* beside *Layout*, and changes nothing else:
+
+| where | what |
+|---|---|
+| left | the room, **Maps**, **Overlays** and **Elements** |
+| middle | the 3D view, and below it the script |
+| right | **Inspector** and **Linked to**. In Compare also **What changed** |
+
+You do not have to use it: the sidebar's tabs **Viewer** and **Maps** have the same.
+
+1. Open **Maps**.
 2. Pick a version of the game at the top.
 3. Open an area, for example **Morlock (mrlock)**, and click a room. It opens straight away.
    * The search box finds rooms by name or area: `mrlock`, `Morlock`, `city9`.
@@ -56,11 +68,59 @@ Rewraithed/
 
    ![The Maps tab, with the Morlock area open and mrlock2 of the February prototype](../screenshots/maps.png)
 
-4. Look around, in the **Viewer** tab. Blue shapes are doorways. Red marks are objects.
+4. Look around, in the **Viewer** tab.
    * **Material / Spectral** switches the realm.
    * **Load Neighbours** adds the nearest rooms.
    * The bar above the 3D view switches the version. **Page Up** and **Page Down** do the same.
      A grey version does not have the room. `=` means the same files as the version before it.
+
+**See what happens in a room.** For example, open `city9`:
+
+1. In the **Viewer** tab, look at **Overlays**. Each colour is one kind of thing: blue is a doorway, red an
+   object, yellow a camera path. The eye hides or shows a kind.
+2. In **Elements**, click **Event 1**. Lines go from it to everything that its script uses.
+   You can also click a name or a mark in the 3D view.
+3. **Inspector** has all its values. **Go to** moves the view there. **Isolate** hides everything that it does not use.
+4. **Linked to** has a button for each thing. One like *Event 1 in city19* opens that room.
+5. The script shows what the event does, line by line. `when` is the condition, `do` is what then happens:
+
+   ```
+   when [0]
+       valve #0.SWITCHTURNINGON == 1
+   do [0]
+       event -3.CALL
+   ```
+
+   Pick any other thing, like **valve #0**, and Script shows the first event that uses it.
+
+| overlay | what it is |
+|---|---|
+| Triggers | zones that a script watches, and moments like *Room entered* |
+| Events and scripts | what happens, and when. An event has no place, so its name is in the middle of what it uses |
+| Markers | places that scripts send someone to |
+| Plan markers | places that enemies find their way by |
+| Moving groups | walls, doors or water that a script moves or hides |
+| Light and water effects | faces that flicker or ripple all the time |
+| Camera keys | old camera places, off at the start. Only the February version still uses them |
+
+*object 4584 (not found)* in a script is no error of the viewer: the game's own script names something that is not in
+the room.
+
+**See the whole map.** Press **Map** in the bar, or **Whole Map** in **Maps**. The rooms appear one after the other,
+about 400 in 15 seconds. **Esc** stops that, and **Load the Rest** goes on. For one area, open it in **Maps** and press
+**Show Area**.
+
+* **Click a room**: it turns orange, and the rooms behind its doorways blue. **Click its name**, or press **Level**,
+  to open it. **Map** brings you back.
+* **Areas** has an eye for each area, for example to see what is below it. Click an area's name to look at it.
+* **From Above** looks straight down, with north at the top. It also works for a single room.
+* **Save Picture**, the button next to it, saves what you see as a `.png`. It has the game's textures, so do not
+  publish it without a thought.
+* **A red line** joins two doorways that lead to each other, but do not meet on the map. The game never shows
+  both ways around at once, so it does not notice.
+* **Not joined to the map** has the rooms that no doorway leads to. They stand on the right of it.
+
+A map takes up to 2 GB of memory. It stays when you open a room, so that you can go back. **Close Map** lets it go.
 
 **See what changed between two versions.** For example, open `mrlock2` and press **Compare** in the bar.
 Set **From** to **Apr 99** and **To** to **Jul 99**. Then pick a view:
@@ -69,7 +129,9 @@ Set **From** to **Apr 99** and **To** to **Jul 99**. Then pick a view:
 * **Side by side**: two views that move together.
 * **One at a time**: **Page Up** and **Page Down** switch between the two.
 
-The Viewer tab lists the changes. Click one to go there.
+**What changed** lists everything that is new, gone, moved or different. Click one to go there. A script shows
+its old lines with `-` and its new ones with `+`, also below the 3D view when you click it. A kind that you hid in
+**Overlays** is not in the list.
 
 ## The level editor
 
@@ -78,7 +140,7 @@ The next time the game loads the room, it shows your version.
 
 ### 1. Open a unit
 
-1. Press **N** in the 3D view and click the **Rewraithed** tab.
+1. In the workspace *Layout*, press **N** in the 3D view and click the **Rewraithed** tab.
 2. Pick a **Game Version**: **Retail**, the **Lost Levels** or a prototype.
    First use the launcher's *Load Lost Levels* or *Load Earlier Areas* to add those two.
 3. Pick a unit, here or in the **Maps** tab, and press **Open**. If you edited it before, your version opens.

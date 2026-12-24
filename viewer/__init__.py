@@ -1,4 +1,4 @@
-"""Read the game's rooms for a viewer: no Blender in here, and nothing is written.
+"""Read the game's rooms for a viewer. It needs no Blender, and changes no file of the game.
 
     sources   a build of the game -> its files by game path
     areas     a build's rooms, sorted into the areas of the game
@@ -7,8 +7,11 @@
     signals   lists of signals, with each build's own numbers
     atlas     a room's texture pages in one picture
     scene     one room as arrays, and rooms joined through their doorways
+    world     the place of each room on a map of the whole build
+    picture   pictures as .png files
     compare   what is not the same in two versions of a room
-    elements  what is in a room (doorways, objects), each with its links
+    elements  what is in a room (doorways, triggers, objects, paths...), each with its links
+    scripts   events: what happens in a room, as text
 
 The formats themselves are read by the tools in ../leveldump, which are plain
 scripts that import each other by name.

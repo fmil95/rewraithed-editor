@@ -77,18 +77,19 @@ def _colours(level):
     return {"material": material, "spectral": np.stack([(c & 31) << 3, (c >> 2) & 0xF8, (c >> 7) & 0xF8], 1).astype("u1")}
 
 
-def from_files(unit, build, drm, crm=None, pages=None):
-    """The Room of a unit's .drm, with textures from its .crm or from the Remaster's `pages` (archives.Pages)."""
+def from_files(unit, build, drm, crm=None, pages=None, unit_name=None, elements=True):
+    """The Room of a unit's .drm, with textures from its .crm or from the Remaster's `pages` (archives.Pages).
+    `unit_name` tells the name of a room from its number (sources.Build). `elements`: False leaves them out."""
     try:
         source = layouts.read(drm, crm)
         level = lvl.parse_level(source.data)
         texels = atl.from_pages(pages) if pages else atl.from_memory(level, crm) if crm is not None else None
-        return _room(unit, build, level, source, texels)
+        return _room(unit, build, level, source, texels, unit_name, elements)
     except elem.BROKEN + (TypeError, RecursionError) as e:     # TypeError: a pointer that must be there is NULL
         raise RoomError("%s (%s) cannot be read: %s" % (unit, build, e)) from e
 
 
-def _room(unit, build, level, source, texels):
+def _room(unit, build, level, source, texels, unit_name, elements):
     t, problems = level.terrain, []
     owner, _ = analyze.face_coverage(level, [analyze.walk(tree) for tree in t.trees])
     offsets = [t.trees[o].globalOffset if o is not None else (0, 0, 0) for o in owner]
@@ -131,17 +132,24 @@ def _room(unit, build, level, source, texels):
         np.array([-1 if owner[i] is None else owner[i] for i in kept], int),
         corners, texture, pages, atlas,
         [Group(tree.index, tree.ID, tree.flags & 0xFFFF, tuple(tree.globalOffset)) for tree in t.trees],
-        t.portals, elem.read(level, offsets, source, problems), problems)
+        t.portals, elem.read(level, owner, offsets, source, problems, unit_name) if elements else [], problems)
 
 
-def load_room(build, unit):
+def load_room(build, unit, elements=True):
     """The Room of `unit` in an open build (sources.open_build)."""
     drm = build.read_unit(unit)
     try:
         crm = build.read_unit(unit, "crm")
     except BuildError:
         crm = None
-    return from_files(unit, build.name, drm, crm, build.pages)
+    return from_files(unit, build.name, drm, crm, build.pages, build.unit_name, elements)
+
+
+def corner(portal):
+    """The low corner of a doorway. The game's places are 16-bit numbers, and one doorway of the Silenced Cathedral goes
+    past their end: its low corner is above the high one. The game adds with the same numbers, so it does not notice."""
+    low = np.array(portal.min)
+    return low - 0x10000 * (low > portal.max)
 
 
 def step(room, other):
@@ -153,7 +161,7 @@ def step(room, other):
             continue
         for p in room.portals:
             if p.MSignalID == back.dest_signal:
-                found = np.subtract(p.min, back.min)
+                found = corner(p) - corner(back)
                 break
     return found
 

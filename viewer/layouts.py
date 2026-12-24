@@ -9,8 +9,8 @@ struct grew. Up to April 1999 four structs were different from those of July:
     Intro        a pointer more (February)
 
 read() puts a July Level in front of the old image, and the other three behind
-it. The rest stays as it is, so that the signals that July does not know are
-still there (signals.py), and Source.origin() finds the place in the file.
+it. The rest stays as it is, also the signals that July does not know
+(signals.py). Source.origin() finds the place in the file.
 The Level's own pointer to the intros still leads to the old list: the reader
 takes the Terrain's.
 
@@ -27,7 +27,7 @@ from drm import Drm
 from . import signals
 
 LEVEL, TERRAIN, TEXTURE, INTRO = 0x188, 0x54, 0xC, 0x4C      # sizes in July
-VERSION, NAME, BLOCK = 0xF0, 0x98, 0x9C                      # Level.versionNumber, worldName, vramSize
+VERSION, NAME, BLOCK, NUMBER = 0xF0, 0x98, 0x9C, 0xF8        # Level.versionNumber, worldName, vramSize, streamUnitID
 FACE = 12
 CRM_BLOCK = 20          # a .crm names its block of video memory: x, y, width, height
 
@@ -51,10 +51,6 @@ class Layout:
     terrain: Optional[Struct] = None            # None: as in July
     texture: Optional[Struct] = None
     intro: Optional[Struct] = None
-
-    @property
-    def name_at(self):
-        return self.level.old(NAME)
 
 
 JULY = Layout("july", 0x3C20413B, signals.JULY)     # retail has the same one

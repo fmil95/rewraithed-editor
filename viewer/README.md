@@ -1,7 +1,7 @@
 # Viewer library
 
 Reads rooms from every version of the game. The [level viewer](../blender/README.md#the-viewer) draws them.
-It needs Python with numpy, and writes nothing.
+It needs Python with numpy. It never changes a file of the game.
 
 ## Command line
 
@@ -10,6 +10,7 @@ Run it from the folder that has `viewer` in it. `--game` is your Rewraithed Fold
 ```
 python -m viewer builds --game C:\Games\Rewraithed
 python -m viewer room city9 --build retail --game C:\Games\Rewraithed
+python -m viewer script city9 1 --build retail --game C:\Games\Rewraithed
 python -m viewer compare city9 1999-04-14 1999-07-14 --game C:\Games\Rewraithed
 ```
 
@@ -34,6 +35,7 @@ room = scene.load_room(build, "city9")
 room.positions["spectral"][room.faces[room.drawn]]      # corners of the faces that the game draws
 room.uv(), room.atlas.image                             # their UVs, and the picture
 [e.label for e in room.elements]
+[e.script for e in room.elements if e.kind == "event"]
 ```
 
 | file | what it does |
@@ -44,8 +46,11 @@ room.uv(), room.atlas.image                             # their UVs, and the pic
 | `layouts.py` | puts February and April levels into July's layout |
 | `signals.py` | reads lists of signals, with each build's own numbers |
 | `scene.py` | `load_room()` reads a room in both realms. `join()` adds the rooms behind its doorways |
+| `world.py` | finds the place of each room on one map of the whole game, and the doorways that do not meet there |
+| `picture.py` | writes a picture as a `.png` |
 | `atlas.py` | packs a room's textures into one picture |
 | `elements.py` | lists what is in a room, with places, values and links |
+| `scripts.py` | reads the events of a room, and writes their scripts as text |
 | `compare.py` | finds what changed between two versions of a room |
 
 ## Tests

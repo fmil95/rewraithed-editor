@@ -2,16 +2,19 @@
 
 Faces are the same when their three corners are at the same places. Another
 texture or light does not count. Elements are matched by kind and name, then by
-place, number and distance. Their UniqueIDs are no help: each build has its own.
+place, number and distance. What has no place (an event) is matched by its
+number, then by an equal script. UniqueIDs are no help: each build has its own.
 """
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from typing import List, Optional
 
 import numpy as np
 
-from .elements import Element
+from .elements import KINDS, Element
 
 CANDIDATES = 4          # moves that get a full count
 LEAST = 2               # one equal face after a move is chance. Two agree with the doorways in the game's rooms
@@ -134,18 +137,67 @@ def _pairs(mine, others, move):
                 mine.remove(a)
                 others.remove(b)
 
+    def here(a, b):
+        return id(a) in places and id(b) in places and (places[id(a)] == places[id(b)]).all()
+
+    def numbered(a, b):
+        return a.number is not None and a.number == b.number
+
     out = []
-    places = {id(e): np.add(e.place or (0, 0, 0), by) for side, by in ((mine, move), (others, 0)) for e in side}
-    here = lambda a, b: (places[id(a)] == places[id(b)]).all()       # noqa: E731
-    take(lambda a, b: here(a, b) and a.number == b.number)
+    places = {id(e): np.add(e.place, by) for side, by in ((mine, move), (others, 0)) for e in side
+              if e.place is not None}
+    take(lambda a, b: here(a, b) and numbered(a, b))
     take(here)
-    take(lambda a, b: a.number == b.number)
-    far = sorted((int(((places[id(a)] - places[id(b)]) ** 2).sum()), i, j) for i, a in enumerate(mine) for j, b in enumerate(others))
+    take(numbered)
+    take(lambda a, b: a.script and _lines(a)[1:] == _lines(b)[1:])
+    far = sorted((int(((places[id(a)] - places[id(b)]) ** 2).sum()), i, j)
+                 for i, a in enumerate(mine) for j, b in enumerate(others) if id(a) in places and id(b) in places)
     left, right = dict(enumerate(mine)), dict(enumerate(others))
     for _, i, j in far:
         if i in left and j in right:
             out.append((left.pop(i), right.pop(j)))
     return out, list(left.values()), list(right.values())
+
+
+def _lines(event):
+    """The lines of a script without the numbers that differ in each build: of sounds, and of far objects."""
+    return re.sub(r"\b(object|Sound) \d+(?= in | \(not found|\.)", r"\1", event.script).split("\n")
+
+
+def _text(value):
+    """A value of Element.props."""
+    if value is None or value == ():
+        return "none"
+    return ", ".join(value) if isinstance(value, tuple) and isinstance(value[0], str) else str(value)
+
+
+def _script(a, b):
+    """The lines that only one of two scripts has: "- GAME.TIMER(90)", then "+ GAME.TIMER(60)"."""
+    old, new, out = _lines(a), _lines(b), []
+    for what, i, j, k, m in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if what != "equal":
+            out += ["- " + x.strip() for x in a.script.split("\n")[i:j]]
+            out += ["+ " + x.strip() for x in b.script.split("\n")[k:m]]
+    return out
+
+
+def _path(a, b, move):
+    """What is other in the path of an element: nothing if all of its keys moved as the element did."""
+    if a.path is None or b.path is None or len(a.path) != len(b.path):
+        return []                                   # the number of keys is one of the values
+    by = np.subtract(b.path, np.add(a.path, move))
+    if a.place is not None and b.place is not None:
+        along = by - np.subtract(b.place, np.add(a.place, move))
+        by = along if np.abs(along).max() <= ROUNDING else by
+    count = int((np.abs(by).max(1) > ROUNDING).sum())
+    return ["%d of %d places of the path moved" % (count, len(by))] if count else []
+
+
+def _size(a, b):
+    if a.box is None or b.box is None:
+        return []
+    old, new = (np.subtract(e.box[1], e.box[0]) for e in (a, b))
+    return ["Size: %d %d %d to %d %d %d" % (*old, *new)] if np.abs(new - old).max() > ROUNDING else []
 
 
 def elements(first, second, move):
@@ -163,9 +215,23 @@ def elements(first, second, move):
                 by = np.subtract(b.place, np.add(a.place, move))
                 if np.abs(by).max() > ROUNDING:
                     out.append(Change("moved", a, b, ["by %d %d %d" % tuple(by)]))
-            what = ["%s: %s to %s" % (k, a.props.get(k), b.props.get(k)) for k in {**a.props, **b.props}
-                    if k not in NOT_COMPARED and a.props.get(k) != b.props.get(k)]
+            what = _script(a, b) if a.script or b.script else \
+                ["%s: %s to %s" % (k, _text(a.props.get(k)), _text(b.props.get(k))) for k in {**a.props, **b.props}
+                 if k not in NOT_COMPARED and a.props.get(k) != b.props.get(k)] + _path(a, b, move) + _size(a, b)
             if what:
                 out.append(Change("changed", a, b, what))
     order = ("added", "removed", "moved", "changed")
-    return sorted(out, key=lambda c: (order.index(c.kind), c.element.kind, c.element.label))
+
+    def place(change):
+        e = change.element
+        return order.index(change.kind), KINDS.index(e.kind), e.name, e.number or 0, e.label
+    return sorted(out, key=place)
+
+
+def twin(first, second, move, key):
+    """The key that an element of the first room has in the second one, or "" if it is not there."""
+    e = next((e for e in first.elements if e.key == key), None)
+    if e is None:
+        return ""
+    mine, others = ([x for x in room.elements if (x.kind, x.name) == (e.kind, e.name)] for room in (first, second))
+    return next((b.key for a, b in _pairs(mine, others, move)[0] if a is e), "")
