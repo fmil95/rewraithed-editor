@@ -20,7 +20,7 @@ sys.path[:0] = [os.path.dirname(HERE), HERE]
 
 import rooms  # noqa: E402
 from viewer import (animation, archives, areas, atlas, characters, compare, elements, joined, layouts, picture, portrait, scene,  # noqa: E402
-                    scripts, signals, sources, world)
+                    scripts, signals, sources, walls, world)
 import disc  # noqa: E402
 import drm  # noqa: E402
 import textures  # noqa: E402
@@ -387,8 +387,8 @@ class OldLayouts(unittest.TestCase):
 
     def test_offsets_are_those_of_the_file(self):
         for build in OLD + ("july",):
-            body = drm.Drm(rooms.drm(build=build)).body
-            room = read(build=build)
+            whole = dict(build=build, **rooms.marked((rooms.WALL, rooms.CLIMB), (rooms.BARS, rooms.GATE)))
+            body, room = drm.Drm(rooms.drm(**whole)).body, read(**whole)
             for e in room.elements:
                 start = {"portal": rooms.OTHER_SIDE, "object": "lamp", "marker": "marker", "campath": "campath"}.get(e.kind)
                 if start:
@@ -398,6 +398,8 @@ class OldLayouts(unittest.TestCase):
                     self.assertEqual(struct.unpack_from("<h", body, e.offset)[0], e.number)
                 elif e.kind == "camkey":
                     self.assertEqual(struct.unpack_from("<3h", body, e.offset), e.place)
+                elif e.kind in walls.MARKS:
+                    self.assertEqual(struct.unpack_from("<H", body, e.offset + 10)[0], walls.MARKS[e.kind].flag)
             self.assertEqual({e.kind for e in room.elements}, set(elements.KINDS) - {"sound"})
 
     def test_a_field_that_the_file_does_not_have(self):
@@ -556,6 +558,14 @@ class Damage(unittest.TestCase):
                 head = p.split(":")[0]
                 self.met.add("path" if ": its path " in p else head.split()[0] if head.startswith(("event ", "face ")) else head)
         return bad
+
+    def test_damage_of_a_room_with_walls(self):
+        room = rooms.marked((rooms.WALL, rooms.CLIMB), (rooms.BARS, rooms.GATE, 6, (0, 50, 0)))
+        self.assertGreater(self.damage(rooms.drm(**room), 600), 100)
+        level, data = read(**room).level, bytearray(rooms.drm(**room))
+        struct.pack_into("<H", data, level.drm.header_size + level.terrain.ptrs["faceList"] + 12 * len(rooms.FACES), 5000)
+        room = scene.from_files("test1", "tests", bytes(data), rooms.crm())     # a corner that is not there
+        self.assertEqual([e.props["Marked faces"] for e in room.elements if e.kind in walls.MARKS], [1, 2])
 
 
 class Game:
@@ -836,6 +846,139 @@ class Remaster(unittest.TestCase):
         self.assertEqual(room.atlas.image[y, x + 1].tolist(), [0, 0, 0, 0])         # the clear texel at 1, 1
 
 
+def shifted(corners, x=0, y=0, z=0):
+    return [(a + x, b + y, c + z) for a, b, c in corners]
+
+
+def upright(width, height, turn=0):
+    """A wall of some size, turned about the vertical axis (degrees)."""
+    x, y = width * np.cos(np.radians(turn)), width * np.sin(np.radians(turn))
+    return [(round(a * x), round(a * y), b) for a, b in ((0, 0), (1, 0), (1, height), (0, height))]
+
+
+def leaning(degrees, width=1000, height=1000):
+    """A wall that leans back so far from upright. Below 0: over a person in front of it."""
+    y, z = height * np.sin(np.radians(degrees)), height * np.cos(np.radians(degrees))
+    return [(0, 0, 0), (width, 0, 0), (width, round(y), round(z)), (0, round(y), round(z))]
+
+
+class Walls(unittest.TestCase):
+    """Climbable walls and spectral gates."""
+
+    FLOOR = [(200, -300, 0), (600, -300, 0), (600, 0, 0), (200, 0, 0)]      # in front of rooms.WALL
+    C, G = rooms.CLIMB, rooms.GATE
+
+    def found(self, *marks, **kw):
+        return [e for e in read(**rooms.marked(*marks, **kw)).elements if e.kind in walls.MARKS]
+
+    def test_a_wall_and_a_gate(self):
+        wall, gate = self.found((rooms.WALL, self.C | 0x2000), (rooms.BARS, self.G))
+        self.assertEqual((wall.kind, wall.key, wall.label, wall.realm, wall.weak),
+                         ("climb", "climb:10", "Climbable wall, 400 x 700", "material", ()))
+        self.assertEqual((gate.kind, gate.key, gate.label, gate.realm, gate.weak),
+                         ("gate", "gate:12", "Spectral gate, 300 x 300", "spectral", ()))
+        self.assertEqual((wall.place, wall.spectral_place, wall.spectral_shape), ((400, 0, 350), None, None))
+        a, b, c, d = rooms.WALL
+        self.assertEqual(wall.shape, [(a, b, c), (a, c, d)])
+        self.assertEqual(wall.props, {"Ability": "Wall climbing (Zephon)", "Realm": "Material only", "Size": (400, 700),
+                                      "Marked faces": 2, "Texture flag": "0x200"})
+        self.assertEqual((gate.props["Realm"], gate.props["Texture flag"]), ("Spectral only", "0x1000"))
+        both = self.found((rooms.WALL, self.C | self.G))                    # one face can have the two flags
+        self.assertEqual([e.key for e in both], ["climb:10", "gate:10"])
+
+    def test_faces_that_do_not_count(self):
+        self.assertEqual(self.found((rooms.WALL, 0xEDFF)), [])              # all other flags
+        # the doorway's faces have the offset 0 too, but to their signals: faces 0 and 5 are left
+        room = read(textures=[(*rooms.TEXTURES[0][:8], self.C)] + rooms.TEXTURES[1:])
+        self.assertEqual([(e.key, e.props["Marked faces"]) for e in room.elements if e.kind == "climb"],
+                         [("climb:0", 1), ("climb:5", 1)])
+
+    def test_faces_that_touch(self):
+        def names(*others):
+            return [e.label for e in self.found(*[(corners, self.C) for corners in (rooms.WALL, *others)])]
+        beside = shifted(rooms.WALL, x=400)
+        self.assertEqual(names(beside), ["Climbable wall, 800 x 700"])
+        self.assertEqual(names(shifted(beside, x=1, y=-1, z=1)), ["Climbable wall, 801 x 701"])
+        self.assertEqual(names(shifted(beside, x=2)), ["Climbable wall, 400 x 700"] * 2)
+        self.assertEqual(names(shifted(beside, z=700)), ["Climbable wall, 800 x 1400"])         # one common corner is enough
+        self.assertEqual(names(shifted(beside, x=400), beside), ["Climbable wall, 1200 x 700"])     # the last one joins them
+        self.assertEqual(len(self.found((rooms.WALL, self.C), (beside, self.G))), 2)
+
+    def test_a_moving_group_is_its_own(self):
+        away = (0, 0, 900)
+        still, moves = self.found((rooms.WALL, self.C), (shifted(rooms.WALL, x=400, z=-900), self.C, 6, away))
+        self.assertEqual([e.props["Size"] for e in (still, moves)], [(400, 700)] * 2)
+        self.assertEqual((moves.place, moves.shape[0][0]), ((800, 0, 350), (600, 0, 0)))        # where the group is
+        self.assertEqual((moves.links, still.links), (["climb:10", "group:6"], ["climb:12"]))
+
+    def test_a_floor_below_a_wall(self):
+        wall, floor, gate, sill = self.found((rooms.WALL, self.C), (self.FLOOR, self.C), (rooms.BARS, self.G),
+                                             (shifted(self.FLOOR, y=900), self.G))
+        self.assertEqual((floor.label, floor.weak), ("Marked floor, 400 x 300", ("It is a floor", "He cannot jump at it")))
+        self.assertEqual([e.links for e in (wall, floor, gate, sill)], [["climb:12"], ["climb:10"], ["gate:16"], ["gate:14"]])
+        self.assertEqual([e.links for e in self.found((rooms.WALL, self.C), (shifted(self.FLOOR, y=-9), self.C))], [[], []])
+
+    def test_of_no_use(self):
+        steep, low, narrow = ("Not steep enough", "Under 60 degrees"), ("Too low", "He needs 544"), ("Too narrow", "He needs 256")
+        edge, slanted = ("Only an edge", "It has no surface"), ("Not upright", "He cannot face it")
+        for corners, flag, name, weak in (
+                (upright(256, 544), self.C, "Climbable wall, 256 x 544", ()),
+                (upright(256, 544, 90), self.C, "Climbable wall, 256 x 544", ()),
+                (upright(320, 600, 37), self.C, "Climbable wall", ()),
+                (upright(255, 544), self.C, "Marked strip, 255 x 544", narrow),
+                (upright(256, 543), self.C, "Marked strip, 256 x 543", low),
+                (leaning(29, width=250), self.C, "Marked strip, 250 x 875", narrow),      # not from corner to corner
+                (upright(1000, 15), self.C, "Marked edge, 1000 x 15", edge),
+                (upright(1000, 16), self.C, "Marked strip, 1000 x 16", low),
+                (upright(15, 1000), self.G, "Marked edge, 15 x 1000", edge),
+                (upright(16, 16), self.G, "Spectral gate, 16 x 16", ()),
+                (leaning(29.5), self.C, "Climbable wall, 1000 x 870", ()),
+                (leaning(30.5), self.C, "Marked slope, 1000 x 862", steep),
+                (leaning(-29.5), self.C, "Climbable wall, 1000 x 870", ()),
+                (leaning(-30.5), self.C, "Marked underside, 1000 x 862", ("It is an underside", "He cannot jump at it")),
+                (leaning(60), self.C, "Marked slope, 1000 x 866", steep),
+                (leaning(70), self.C, "Marked floor, 1000 x 940", ("It is a floor", "He cannot jump at it")),
+                (leaning(22), self.G, "Spectral gate, 1000 x 927", ()),
+                (leaning(23), self.G, "Marked slope, 1000 x 921", slanted),
+                (leaning(-23), self.G, "Marked underside, 1000 x 921", slanted),
+                (leaning(90), self.G, "Marked floor, 1000 x 1000", slanted)):
+            with self.subTest(name):
+                e, = self.found((corners, flag))
+                self.assertEqual((e.label[:len(name)], e.weak, e.props.get("Of no use", ())), (name, weak, weak))
+
+    def test_the_realm_that_counts(self):
+        # the first corner of both stands elsewhere in the spectral realm: that makes only the gate wider
+        wall, gate = self.found((rooms.WALL, self.C), (rooms.BARS, self.G), morph={0: [(-300, 0, 0)], 1: [(-100, 0, 0)]})
+        self.assertEqual((wall.label, gate.label), ("Climbable wall, 400 x 700", "Spectral gate, 400 x 300"))
+        self.assertEqual((wall.place, wall.spectral_place), ((400, 0, 350), (250, 0, 350)))
+        self.assertEqual([wall.shape_in(r)[0][0] for r in ("both", *scene.REALMS)], [(200, 0, 0), (200, 0, 0), (-100, 0, 0)])
+        self.assertEqual([gate.shape_in(r)[0][0][0] for r in scene.REALMS], [200, 100])
+        self.assertEqual([gate.place_in(r)[0] for r in ("both", *scene.REALMS)], [350, 350, 300])
+        # two gates that touch only there
+        apart = (rooms.BARS, self.G), (shifted(rooms.BARS, x=350), self.G)
+        together = {1: [(-50, 0, 0), (0, 0, 0), (0, 0, 0), (-50, 0, 0)]}
+        self.assertEqual((len(self.found(*apart)), len(self.found(*apart, morph=together))), (2, 1))
+
+    def edges(self, e):
+        corners = [c for three in e.shape for c in three]
+        return sorted(tuple(sorted((corners[a], corners[b]))) for a, b in e.outline)
+
+    def around(self, corners):
+        return sorted(tuple(sorted(pair)) for pair in zip(corners, corners[1:] + corners[:1]))
+
+    def test_the_frame(self):
+        e, = self.found((rooms.WALL, self.C))
+        self.assertEqual(self.edges(e), self.around(rooms.WALL))                    # not the edge in the middle
+        side = [(600, 0, 0), (600, 400, 0), (600, 400, 700), (600, 0, 700)]         # around a corner of the room
+        e, = self.found((rooms.WALL, self.C), (side, self.C))
+        self.assertEqual(self.edges(e), sorted(set(self.around(rooms.WALL)) ^ set(self.around(side))))
+        back = [rooms.BARS[i] for i in (1, 0, 3, 2)]
+        e, = self.found((rooms.BARS, self.G), (back, self.G))                       # a frame for each side
+        self.assertEqual(self.edges(e), sorted(2 * self.around(rooms.BARS)))
+        e, = self.found((rooms.WALL, self.C), (rooms.WALL, self.C))                 # the same faces twice
+        self.assertTrue(set(self.edges(e)) >= set(self.around(rooms.WALL)))
+
+
 class Compare(unittest.TestCase):
     """Two versions of the invented room. Faces 7 and 8 fire signals and do not count, 5 is no surface: 6 are left."""
 
@@ -967,6 +1110,38 @@ class Compare(unittest.TestCase):
         lower = [(*v[:2], 60) if i == 4 else v for i, v in enumerate(rooms.VERTICES)]
         found = [c for c in self.changes(read(events=()), read(events=(), vertices=lower)) if c[1] == "group:5"]
         self.assertEqual(found, [("moved", "group:5", ["by 0 0 -10"]), ("changed", "group:5", ["Size: 100 50 80 to 100 50 60"])])
+
+    def test_walls(self):
+        def against(old, new, **kw):
+            a, b = (read(events=(), **rooms.marked(*[(w, rooms.CLIMB) for w in side]), **more)
+                    for side, more in ((old, {}), (new, kw)))
+            return [c for c in self.changes(a, b) if c[1].split(":")[0] in walls.MARKS]
+        wall, thin = rooms.WALL, upright(1, 700)
+        self.assertEqual(against([wall], [wall], move=(30, 0, 7)), [])
+        self.assertEqual(against([wall, shifted(wall, x=5000)], [wall]), [("removed", "climb:12", [])])
+        self.assertEqual(against([wall], [wall, shifted(wall, x=5000)]), [("added", "climb:12", [])])
+        for x in (400, 5000):                                           # side by side is not the same place
+            self.assertEqual(against([wall], [shifted(wall, x=x)]), [("added", "climb:10", []), ("removed", "climb:10", [])])
+        for kw in ({}, dict(move=(500, 5, 5))):
+            self.assertEqual(against([wall], [shifted(wall, x=300, z=10)], **kw), [("moved", "climb:10", ["by 300 0 10"])])
+        self.assertEqual(against([wall], [shifted(wall, x=300, y=1)]), [("moved", "climb:10", ["by 300 1 0"])])
+        for one in (wall, thin):                                        # rounding
+            self.assertEqual(against([one], [shifted(one, y=1)]), [])
+        taller = lambda z: [*wall[:2], (600, 0, z), (200, 0, z)]        # noqa: E731
+        self.assertEqual(against([wall], [taller(900)]), [("moved", "climb:10", ["by 0 0 100"]),
+                                                          ("changed", "climb:10", ["Size: 400 700 to 400 900"])])
+        self.assertEqual(against([wall], [taller(701)]), [])
+        self.assertEqual(against([wall], [taller(500)])[1][2],
+                         ["Of no use: none to Too low, He needs 544", "Size: 400 700 to 400 500"])
+        self.assertEqual(against([wall], [[*wall[:2], (600, 0, 350), *wall[2:]]]), [])      # cut into more faces
+
+    def test_gates_are_compared_in_the_spectral_realm(self):
+        a, b, c = (read(events=(), **rooms.marked((rooms.BARS, rooms.GATE), morph={0: [(x, 0, 0)] * 4})) for x in (0, 50, 2000))
+        still = np.zeros(3, int)
+        found = lambda x, y: [(c.kind, c.what) for c in compare.elements(x, y, still)]      # noqa: E731
+        self.assertEqual(found(a, b), [("moved", ["by 50 0 0"])])
+        self.assertEqual(found(a, c), [("added", []), ("removed", [])])
+        self.assertEqual((compare.twin(a, b, still, "gate:10"), compare.twin(a, c, still, "gate:10")), ("gate:10", ""))
 
     def test_things_without_a_number(self):
         a, b = ([elements.Element("camkey", "camkey:%d" % i, "", 0, "", None, place=(x, 0, 0)) for i, x in enumerate(places)]

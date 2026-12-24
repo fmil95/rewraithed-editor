@@ -7,7 +7,8 @@ of one doorway and of one trigger.
 
 The pages are 4-, 8- and 16-bit. The room also has a path, a marker, a plan
 marker, an effect, a camera key and two events. It has a sound only with
-`sound`: the prototypes before May have no such list.
+`sound`: the prototypes before May have no such list. It has walls to climb and
+gates only with marked().
 
 drm() writes the same room in the layout of five builds. The offsets are here
 a second time, and not taken from viewer/layouts.py: that is what is tested.
@@ -158,6 +159,26 @@ class May(April):
 BUILDS = {"february": February, "february 16": February16, "april": April, "may": May, "july": July}
 
 
+CLIMB, GATE = 0x200, 0x1000         # the flags of a texture entry
+WALL = [(200, 0, 0), (600, 0, 0), (600, 0, 700), (200, 0, 700)]             # its front is at -Y
+BARS = [(200, 900, 0), (500, 900, 0), (500, 900, 300), (200, 900, 300)]
+
+
+def marked(*walls, morph={}):
+    """The room with more faces, as arguments for drm(). `walls`: (corners, flags of their texture entry), and for a moving
+    group its ID and how far it is moved. `morph`: how far the first corners of a wall move in the spectral realm:
+    {the wall's number: [how far]}."""
+    vertices, faces, textures, trees, moves = list(VERTICES), list(FACES), list(TEXTURES), list(TREES), dict(MORPH)
+    for i, (corners, attr, *group) in enumerate(walls):
+        n, first = len(vertices), len(faces)
+        vertices += corners
+        faces += [(n, n + k, n + k + 1, len(textures)) for k in range(1, len(corners) - 1)]
+        textures.append((*TEXTURES[0][:8], attr))
+        trees.append((first, len(faces) - first, *(group or (0, (0, 0, 0)))))
+        moves.update({n + k: by for k, by in enumerate(morph.get(i, ()))})
+    return dict(vertices=vertices, faces=faces, textures=textures, trees=trees, morph=moves)
+
+
 def _name(text):
     return text.encode().ljust(16, b"\0")
 
@@ -169,7 +190,7 @@ def crm():
 
 def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=(), intros=INTROS, build="july",
         move=(0, 0, 0), vertices=None, faces=FACES, textures=TEXTURES, short=0, events=EVENTS, paths=PATHS, sound=False,
-        objects=()):
+        objects=(), trees=TREES, morph=MORPH):
     """The room's level file. `at`: how far its doorway is moved. `more`: doorways
     without trigger faces, (door, to, at). `move`: how far all of it is moved.
     `short`: bytes that are missing at the end of the Level. `objects`: those that it loads."""
@@ -193,8 +214,9 @@ def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=
         return struct.unpack_from("<I", f.body, terrain + field)[0]
 
     places = vertices or VERTICES
+    more_places = len(places) - len(VERTICES)
     moved = [away(tuple(a + b for a, b in zip(v, at)) if i > 4 else v) for i, v in enumerate(places)]
-    block(0x1C, b"".join(pack("hhhHBBBB", *v, 0, *c, 0) for v, c in zip(moved, COLOURS)))
+    block(0x1C, b"".join(pack("hhhHBBBB", *v, 0, *c, 0) for v, c in zip(moved, COLOURS + COLOURS[-1:] * more_places)))
     other = b"".join(pack("i", kind) + pack("i", 60) * words for kind, words in b.lost)      # 60: as if it was an end mark
     camera = f.add(b"".join(pack("12h", *away(p), number, 1, 2, 3, 0, *away(to_), 0) for p, number, to_ in CAMERAS))
     struct.pack_into("<i", f.body, b.cameras, len(CAMERAS))
@@ -261,18 +283,18 @@ def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=
 
     doors = [(door, to, at)] * record + list(more)
     block(0x30, pack("i", len(doors)) + b"".join(doorway(*x) for x in doors))
-    block(b.fields["morph"], b"".join(pack("7h", *d, i, *moved[i]) for i, d in MORPH.items()) + pack("7h", 0, 0, 0, -1, 0, 0, 0))
-    block(b.fields["colours"], pack("%dH" % len(SPECTRAL), *SPECTRAL))
-    trees = block(b.fields["tree"], bytes(0x24 * len(TREES)))
-    for i, (first, count, number, offset) in enumerate(TREES):
+    block(b.fields["morph"], b"".join(pack("7h", *d, i, *moved[i]) for i, d in morph.items()) + pack("7h", 0, 0, 0, -1, 0, 0, 0))
+    block(b.fields["colours"], pack("%dH" % len(places), *SPECTRAL + SPECTRAL[-1:] * more_places))
+    tree = block(b.fields["tree"], bytes(0x24 * len(trees)))
+    for i, (first, count, number, offset) in enumerate(trees):
         leaf = f.add(bytes(0x30))
         f.point(leaf + 8, face_list + 12 * first)
         struct.pack_into("<hh", f.body, leaf + 12, count, 2)
-        o = trees + 0x24 * i
+        o = tree + 0x24 * i
         for k, to_ in ((0, leaf), (4, leaf), (8, leaf + 0x30)):
             f.point(o + k, to_)
         struct.pack_into("<hhhhhhhh", f.body, o + 12, *offset, 0, 0, 0, 0, number)
-    for field, n in ((0x08, len(intros)), (0x10, len(places)), (0x14, len(faces)), (b.fields["trees"], len(TREES))):
+    for field, n in ((0x08, len(intros)), (0x10, len(places)), (0x14, len(faces)), (b.fields["trees"], len(trees))):
         struct.pack_into("<i", f.body, terrain + field, n)
     struct.pack_into("<i", f.body, b.numbers, len(intros))
     return f.file()

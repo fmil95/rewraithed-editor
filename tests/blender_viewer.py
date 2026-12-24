@@ -13,6 +13,7 @@ import time
 import traceback
 from contextlib import contextmanager
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import bpy
 import numpy as np
@@ -44,6 +45,9 @@ add_unit("test3", door=1, to="test2,5", at=(0, 0, 70))
 add_unit("test4", door=1, to="test8,1")
 add_unit("test5", door=1, to="test6,1", intros=())
 add_unit("test6", door=1, to="test5,1")
+add_unit("test10", door=1, to="test8,1", **rooms.marked(       # a wall, a floor beside it, and a gate that a script moves
+    (rooms.WALL, rooms.CLIMB), ([(600, -300, 0), (900, -300, 0), (900, 0, 0), (600, 0, 0)], rooms.CLIMB),
+    (rooms.BARS, rooms.GATE, 6, (0, 0, 50)), morph={0: [(0, 0, -20)], 2: [(-40, 0, 0)]}))
 add_unit("test9", to="test12,1", more=[(5, "test8,1", (0, 0, 0)), (6, "warpgate,1", (0, 0, 0)), (7, "test9,2", (0, 0, 0))])
 open(os.path.join(GAME.name, "lost", "index.txt"), "w").close()
 
@@ -88,6 +92,11 @@ def scene_view():
     global view
     view = bpy.context.scene.rewr_viewer        # undo makes new data blocks
     return view
+
+
+def kinds_of_test1():
+    """The kinds that the room has an object for: an event has no place, and the others are not in it."""
+    return [k for k in addon.KINDS if k not in ("event", "sound", "climb", "gate")]
 
 
 def test_open():
@@ -200,7 +209,7 @@ def test_a_link_to_another_room():
 def test_isolate():
     select("test1/trigger:8")
     view.isolate = True
-    assert all(bpy.data.collections["Rewraithed " + k].hide_viewport for k in addon.KINDS if k not in ("event", "sound"))
+    assert all(bpy.data.collections["Rewraithed " + k].hide_viewport for k in kinds_of_test1())
     assert not bpy.data.collections["Rewraithed room"].hide_viewport
     names, _ = seen()
     assert sorted(n[4] for n in names) == ["test1/camkey:6~2", "test1/trigger:8"], names      # the links, whatever is off
@@ -274,6 +283,142 @@ def test_a_click_in_the_view():
     view.show_marker = view.show_object = view.show_plan = True
 
 
+def is_hidden(kind):
+    return bpy.data.collections["Rewraithed " + kind].hide_viewport
+
+
+def look_of(kind):
+    """The places of a kind's points, and the opacity of its faces."""
+    return points(kind).tolist(), [round(d.value, 4) for d in addon._objects(kind)[0].data.attributes["opacity"].data]
+
+
+def test_walls_and_gates():
+    open_room("test10")
+    room = addon._room("lost", "test10")
+    assert [(e.key, bool(e.weak)) for e in room.elements if e.weak or e.kind in addon.REALM_OF] == \
+        [("climb:10", False), ("climb:12", True), ("gate:14", False)]
+    assert {k: realm.lower() for k, realm in addon.REALM_OF.items()} == \
+        {e.kind: e.realm for e in room.elements if e.realm != "both"}
+    assert (addon._counts(view)["climb"], addon._counts(view)["gate"]) == (1, 1), "a floor counts"
+    before = {k: look_of(k) for k in addon.REALM_OF}
+    tint, tubes = addon.KINDS["climb"][2], len(addon.TUBE_FACES) * 4
+    want = [tint] * 2 + [addon.FRAME] * tubes
+    assert np.allclose(before["climb"][1], [x * by for by in (1, addon.WEAK) for x in want], atol=1e-4), before["climb"][1]
+    assert len(before["climb"][0]) == 2 * (6 + 4 * 6)
+    material = addon._objects("climb")[0].data.materials[0]
+    assert len(addon._objects("climb")[0].data.materials) == 1 and material.use_backface_culling
+    assert (is_hidden("climb"), is_hidden("gate")) == (False, True)
+    view.realm = "SPECTRAL"
+    assert (is_hidden("climb"), is_hidden("gate")) == (True, False)
+    corner = lambda kind: points(kind)[0].tolist()          # noqa: E731
+    assert corner("climb") == [200, -3, -20] and corner("gate")[0] == 160, (corner("climb"), corner("gate"))
+    view.show_gate = False
+    assert is_hidden("gate")
+    view.show_gate = True
+    view.realm = "MATERIAL"
+    assert {k: look_of(k) for k in addon.REALM_OF} == before
+    assert (is_hidden("climb"), is_hidden("gate")) == (False, True)
+
+
+def test_the_names_of_walls():
+    def names():
+        return {n[4].split("/")[1] for n in seen()[0]}
+    select("test10/")
+    assert {"climb:10", "climb:12"} <= names() and "gate:14" not in names(), names()
+    select("test10/gate:14")                        # what is selected has its name, also in the other realm
+    assert "gate:14" in names()
+    select("test10/group:6")
+    view.isolate = True
+    assert names() == {"group:6"}, names()
+    view.realm = "SPECTRAL"
+    assert names() == {"group:6", "gate:14"}, names()
+    assert is_hidden("gate"), "isolated: the selection draws it"
+    select("test10/climb:10")
+    assert names() == {"climb:10"}, "the floor that it is linked to is of the other realm"
+    view.realm = "MATERIAL"
+    select("test10/")
+
+
+def test_the_overlays_panel():
+    def pale():
+        rows, layout = [], MagicMock()
+        layout.column().row = lambda **_: rows.append(MagicMock()) or rows[-1]
+        addon.draw_overlays(layout, view)
+        return [kind for kind, row in zip(addon.KINDS, rows) if not row.active]
+    assert pale() == ["gate"], pale()
+    view.realm = "SPECTRAL"
+    assert pale() == ["climb"], pale()
+    view.realm = "MATERIAL"
+
+
+def test_a_click_on_a_wall():
+    from mathutils import Vector
+
+    def hit(x, y, z, way):
+        bpy.context.view_layer.update()
+        return addon._hit(bpy.context, Vector((x, y, z)), Vector((0, way, 0)))
+    assert hit(4, -20, 4, 1) == "test10/climb:10"
+    assert hit(4, 20, 4, -1) == "", hit(4, 20, 4, -1) + " from behind"
+    assert hit(2, -20, 4, 1) == "test10/climb:10", "its frame"
+    assert hit(3, 1, 1.5, 1) == "", "a gate is not there in the material realm"
+    view.realm = "SPECTRAL"
+    assert hit(4, -20, 4, 1) == ""
+    assert hit(3, 1, 1.5, 1) == "test10/gate:14"
+    assert hit(3, 20, 1.5, -1) == ""
+    view.realm = "MATERIAL"
+
+
+def drawn_marks(target, isolate=False):
+    """[(kind of batch, how many faces, colour, opacity)] that the selection of an element draws."""
+    select(target)
+    view.isolate = isolate
+    out, real = [], addon._draw_batch
+
+    def batch(known, triangles, rgb, alpha, offset):
+        out.append((known[4:], len(triangles()[1]), rgb, alpha))
+    addon._draw_batch = batch
+    try:
+        addon._draw_selected(view, SimpleNamespace(local_view=None))
+    finally:
+        addon._draw_batch = real
+        view.isolate = False
+    return out
+
+
+def test_a_selected_wall():
+    tubes, lime, pink = len(addon.TUBE_FACES) * 4, addon.KINDS["climb"][1], addon.KINDS["gate"][1]
+    own = [(("tint",), 2, addon.PICKED, addon.PICKED_TINT), (("frame",), tubes, addon.PICKED, addon.FRAME)]
+    assert drawn_marks("test10/climb:10") == own
+    assert drawn_marks("test10/gate:14") == own, "selected in the other realm"
+    found = [x for x in drawn_marks("test10/climb:10", isolate=True) if x[1]]
+    assert found == own + [(("climb", "tint"), 2, lime, addon.PICKED_TINT),
+                           (("climb", "frame"), tubes, lime, addon.FRAME)], found
+    assert not [x for x in drawn_marks("test10/group:6", isolate=True) if x[0][:1] == ("gate",)]
+    view.realm = "SPECTRAL"
+    found = [x for x in drawn_marks("test10/group:6", isolate=True) if x[1] and x[0]]
+    assert [(x[0], x[2]) for x in found] == [(("gate", "tint"), pink), (("gate", "frame"), pink)], found
+    view.realm = "MATERIAL"
+    group = drawn_marks("test10/group:6")
+    assert len(group) == 1 and group[0][3] == 0.55, group
+    select("test10/")
+
+
+def test_undo_with_walls():
+    bpy.ops.ed.undo_push(message="Walls")
+    view.realm = "SPECTRAL"
+    bpy.ops.ed.undo_push(message="Realm")
+    want = look_of("gate")
+    open_room("test1")
+    bpy.ops.ed.undo()
+    v = scene_view()
+    assert (v.open_unit, v.realm, is_hidden("climb"), is_hidden("gate")) == ("test10", "SPECTRAL", True, False)
+    assert look_of("gate") == want
+    bpy.ops.ed.undo()
+    v = scene_view()
+    assert (v.realm, is_hidden("climb"), is_hidden("gate")) == ("MATERIAL", False, True)
+    open_room("test1")
+
+
 def test_the_list():
     def rows():
         flags, _ = addon.REWR_VIEW_UL_elements.filter_items(type("ui", (), {"bitflag_filter_item": 1}), None, view, "items")
@@ -333,7 +478,7 @@ def test_nothing_is_left_over():
     assert "mine" in bpy.data.objects, "an object of the user is gone"
     assert [i.name for i in bpy.data.images if "(lost)" in i.name] == ["test4 (lost)"]
     assert sorted(m.name for m in bpy.data.meshes if "(lost)" in m.name) == \
-        sorted(["test4 (lost)"] + ["test4 (lost) " + k for k in addon.KINDS if k not in ("event", "sound")])
+        sorted(["test4 (lost)"] + ["test4 (lost) " + k for k in kinds_of_test1()])
     assert len([m for m in bpy.data.materials if "(lost)" in m.name]) == 1
 
 
@@ -819,8 +964,7 @@ def test_nothing_of_a_comparison_is_left_over():
     assert not addon._objects("overlay")
     names = [d.name for kind in (bpy.data.meshes, bpy.data.images, bpy.data.materials) for d in kind
              if d.name.startswith("test") and "(lost)" not in d.name]       # those are of the tests before
-    kinds = [k for k in addon.KINDS if k not in ("event", "sound")]
-    assert sorted(names) == sorted(["test1 (retail)"] * 2 + ["test1 (retail) " + k for k in kinds]), names
+    assert sorted(names) == sorted(["test1 (retail)"] * 2 + ["test1 (retail) " + k for k in kinds_of_test1()]), names
     assert not [m for m in bpy.data.materials if m.name.endswith("faces")]
 
 

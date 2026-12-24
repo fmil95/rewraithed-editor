@@ -99,12 +99,17 @@ You do not have to use it: the sidebar's tabs **Viewer**, **Maps** and **Charact
 | overlay | what it is |
 |---|---|
 | Triggers | zones that a script watches, and moments like *Room entered* |
+| Climbable walls | walls that Raziel can climb. They show in the material realm |
+| Spectral gates | gates that he can pass through. They show in the spectral realm |
 | Events and scripts | what happens, and when. An event has no place, so its name is in the middle of what it uses |
 | Markers | places that scripts send someone to |
 | Plan markers | places that enemies find their way by |
 | Moving groups | walls, doors or water that a script moves or hides |
 | Light and water effects | faces that flicker or ripple all the time |
 | Camera keys | old camera places, off at the start. Only the February version still uses them |
+
+A paler frame, like *Marked floor* or *Marked strip*, has the mark of a wall or a gate, but is of no use to him.
+**Inspector** says why. These rules come from the game's code, and nobody has tried each wall in the game.
 
 *object 4584 (not found)* in a script is no error of the viewer: the game's own script names something that is not in
 the room.

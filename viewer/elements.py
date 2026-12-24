@@ -3,10 +3,13 @@
 Every kind of thing is an Element. So a new kind needs only a reader here, and a
 name and a colour in the clients. KINDS has them all:
 
-    portal    doorways              campath   camera paths        group    faces that scripts can move
-    trigger   zones and moments     marker    places for scripts  effect   faces whose light or places move
-    event     scripts (scripts.py)  sound     sounds with a place camkey   old camera places: from April on
-    object    enemies and things    plan      places for enemies           nothing in the game reads them
+    portal    doorways                    marker    places for scripts
+    trigger   zones and moments           sound     sounds with a place
+    climb     climbable walls (walls.py)  plan      places for enemies
+    gate      spectral gates (walls.py)   group     faces that scripts can move
+    event     scripts (scripts.py)        effect    faces whose light or places move
+    object    enemies and things          camkey    old camera places: from April on
+    campath   camera paths                          nothing in the game reads them
 
 * `key` names it within the room ("object:4584"). It stays the same while the
   room's data does. The key of a thing in another room is "<unit>/<key>", and
@@ -14,7 +17,10 @@ name and a colour in the clients. KINDS has them all:
 * `name` and `number` are what a thing of another build has in common with it
   (compare.py). UniqueIDs are not: each build gave its own.
 * `place` is where it stands, `shape` its triangles, `path` the places of its
-  keys, `box` two corners. Each of them can be None.
+  keys, `box` two corners. Each of them can be None. `outline` has the edges
+  around the shape: two corners each, counted through its triangles.
+* `realm` is where the game has it. A thing of one realm has its places in both.
+* `weak` says why the game's rules leave no use for it.
 * `links` are keys, in both directions: link() is the only way to make one.
 * `props` are for reading. A value that has no known meaning is there as a
   number. Nothing that the file has is left out without a word in
@@ -27,11 +33,12 @@ from typing import List, Optional, Tuple
 import analyze
 import units
 
-from . import scripts, signals
+from . import scripts, signals, walls
 from .scripts import BROKEN, MOMENTS
 
 Point = Tuple[int, int, int]
-KINDS = ("portal", "trigger", "event", "object", "campath", "marker", "sound", "plan", "group", "effect", "camkey")
+KINDS = ("portal", "trigger", "climb", "gate", "event", "object", "campath", "marker", "sound", "plan", "group", "effect",
+         "camkey")
 OWN_KINDS = {"marker", "campath"}                   # intros that are not objects
 # the level's own triggers: their pointer in it, their number for a script (or a word of ours), and their name
 OWN_TRIGGERS = [(at, n, MOMENTS[n]) for at, n in ((0x74, -1), (0xB4, -2), (0xB8, -3), (0xBC, -4), (0xC0, -5))] + \
@@ -52,12 +59,21 @@ class Element:
     spectral_place: Optional[Point] = None  # only when it stands elsewhere there
     turn: int = 0                           # about the vertical axis, 4096 to a full turn
     shape: Optional[List[Tuple[Point, Point, Point]]] = None
+    spectral_shape: Optional[List[Tuple[Point, Point, Point]]] = None       # only when it is another one there
+    outline: List[Tuple[int, int]] = field(default_factory=list)
     path: Optional[List[Point]] = None
     box: Optional[Tuple[Point, Point]] = None
     spectral_box: Optional[Tuple[Point, Point]] = None      # only when it is another one there
     script: str = ""
+    weak: Tuple[str, ...] = ()
     props: dict = field(default_factory=dict)
     links: List[str] = field(default_factory=list)
+
+    def place_in(self, realm):
+        return self.spectral_place if realm == "spectral" and self.spectral_place else self.place
+
+    def shape_in(self, realm):
+        return self.spectral_shape if realm == "spectral" and self.spectral_shape else self.shape
 
 
 def link(a, b):
@@ -309,6 +325,27 @@ def groups(level, owner, places):
     return out
 
 
+def marked(level, owner, offsets, places, moving):
+    """The climbable walls and the spectral gates. Returns also [(element, what it belongs to)]: its moving group, and
+    the marked parts that touch it. A floor below a wall is of no use to start on, but he can perhaps crawl there."""
+    t, out = level.terrain, []
+    parts, touching = walls.read(level, owner, offsets, places)
+    for p in parts:
+        mark, (shape, other) = walls.MARKS[p.kind], p.shapes
+        place, there = (_middle([c for three in s for c in three]) for s in p.shapes)
+        props = {"Ability": mark.ability, "Realm": mark.realm.capitalize() + " only", "Size": p.size,
+                 "Marked faces": len(p.faces), "Texture flag": hex(mark.flag)}
+        if p.weak:
+            props["Of no use"] = p.weak
+        out.append(Element(
+            p.kind, "%s:%d" % (p.kind, p.faces[0]), "%s, %d x %d" % (p.name, *p.size),
+            t.ptrs["StartTextureList"] + t.faces[p.faces[0]].textoff, "", None, mark.realm, place,
+            there if there != place else None, shape=shape, spectral_shape=other if other != shape else None,
+            outline=p.outline, weak=p.weak, props=props))
+    belongs = [(i, e) for i, p in enumerate(parts) for e in moving if e.number == p.group] + [(a, out[b]) for a, b in touching]
+    return out, [(out[i], e) for i, e in sorted(belongs, key=lambda x: x[0])]       # the order that the Inspector shows
+
+
 def effects(level, places, problems):
     """Water, torches and the like: vertices whose places or light move all the time."""
     d, t = level.drm, level.terrain
@@ -347,10 +384,13 @@ def read(level, owner, offsets, source, problems, unit_name=None):
     (doors, also), (zones, fires) = portals(level, offsets, lists, table), triggers(level, offsets, lists, table, used)
     events = [Element("event", "event:%d" % e.number, "Event %d" % e.number, e.offset, "", e.number,
                       props={"Number": e.number, "Things": len(e.things), "Actions": len(e.actions)}) for e in found]
-    out = doors + zones + events + objects(level, problems) + sounds(level, problems) + \
-        plan_markers(level, problems) + groups(level, owner, places) + effects(level, places, problems) + \
-        camera_keys(level, problems)
+    moving = groups(level, owner, places)
+    climbs, belongs = marked(level, owner, offsets, places, moving)
+    out = doors + zones + climbs + events + objects(level, problems) + sounds(level, problems) + \
+        plan_markers(level, problems) + moving + effects(level, places, problems) + camera_keys(level, problems)
     out = _unique(sorted(out, key=lambda e: KINDS.index(e.kind)))
+    for a, b in belongs:
+        link(a, b)
     for e in out:
         e.offset = None if e.offset is None else source.origin(e.offset)
     by_offset, by_key = {e.offset: e for e in out if e.offset is not None}, {e.key: e for e in out}

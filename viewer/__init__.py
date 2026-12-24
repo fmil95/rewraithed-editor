@@ -12,6 +12,7 @@
     picture     pictures as .png files
     compare     what is not the same in two versions of a room
     elements    what is in a room (doorways, triggers, objects, paths...), each with its links
+    walls       the faces that Raziel can climb, and the gates of the spectral realm
     scripts     events: what happens in a room, as text
     characters  the characters of a build, each as a model
     animation   its animations, and its pose at any time of one
@@ -24,7 +25,7 @@ scripts that import each other by name.
 import os
 import sys
 
-VERSION = (0, 4, 0)         # the add-on's (blender/rewraithed_viewer.py): it takes no library of another one
+VERSION = (0, 5, 0)         # the add-on's (blender/rewraithed_viewer.py): it takes no library of another one
 
 _TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "leveldump")
 

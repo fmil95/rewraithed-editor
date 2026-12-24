@@ -60,6 +60,7 @@ model.rest()[0][model.faces], model.uv, model.image     # corners of the faces, 
 | `picture.py` | writes a picture as a `.png` |
 | `atlas.py` | packs the textures of a room or a character into one picture |
 | `elements.py` | lists what is in a room, with places, values and links |
+| `walls.py` | finds the walls that Raziel can climb, and the gates of the spectral realm |
 | `scripts.py` | reads the events of a room, and writes their scripts as text |
 | `compare.py` | finds what changed between two versions of a room |
 | `characters.py` | `find()` lists the characters of a build, `load()` reads a model of one, `compare()` finds what changed between two |

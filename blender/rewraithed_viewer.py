@@ -2,10 +2,10 @@
 
 It has three tabs in the 3D view's sidebar (N key). "Viewer" shows a room of any
 build in the game folder, in both realms. It shows the doorways, triggers,
-objects and paths too, and the scripts that use them. It can join the rooms
-behind the doorways. "Maps" has every room, by area. "Characters" has Raziel,
-the monsters and the others, each as a model with its animations. "Viewer
-Layout" shows the same in a workspace of its own.
+objects, paths and climbable walls too, and the scripts that use them. It can
+join the rooms behind the doorways. "Maps" has every room, by area.
+"Characters" has Raziel, the monsters and the others, each as a model with its
+animations. "Viewer Layout" shows the same in a workspace of its own.
 
 The bar above the 3D view has four modes. Level is one build of the room, and
 Page Up and Page Down go to the next. Compare is two builds: one at a time, both
@@ -27,7 +27,7 @@ window follows from them too (_layout), also after an undo.
 bl_info = {
     "name": "Rewraithed level viewer",
     "author": "rewraithed",
-    "version": (0, 4, 0),
+    "version": (0, 5, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar > Viewer",
     "description": "Look at Soul Reaver's rooms and characters, in every build that you have",
@@ -61,12 +61,19 @@ MARK = "rewr_view"          # custom property of its objects: what each one is
 CLIP_END = 5000.0
 # kind of element -> its name, colour and opacity. In the order of the library's elements.KINDS
 KINDS = {"portal": ("Doorways", (0.10, 0.62, 1.00), 0.42), "trigger": ("Triggers", (1.00, 0.55, 0.05), 0.42),
+         "climb": ("Climbable walls", (0.70, 1.00, 0.10), 0.035), "gate": ("Spectral gates", (1.00, 0.50, 0.70), 0.035),
          "event": ("Events and scripts", (1.00, 0.85, 0.25), 1.0), "object": ("Objects", (1.00, 0.32, 0.25), 1.0),
          "campath": ("Camera paths", (1.00, 0.95, 0.10), 1.0), "marker": ("Markers", (0.75, 0.75, 0.80), 1.0),
          "sound": ("Sounds", (1.00, 0.25, 0.90), 1.0), "plan": ("Plan markers", (0.20, 1.00, 0.45), 1.0),
          "group": ("Moving groups", (0.65, 0.45, 1.00), 0.6),
          "effect": ("Light and water effects", (0.40, 0.90, 0.85), 0.6),
          "camkey": ("Camera keys", (0.60, 0.60, 0.45), 1.0)}
+# The kinds that the game has in one realm only: they show only there. They have a frame, and a tint so light that the
+# wall stays visible
+REALM_OF = {"climb": "MATERIAL", "gate": "SPECTRAL"}
+FRAME, FRAME_EDGE = 0.95, 0.13                          # its opacity, and its radius
+PICKED_TINT = 0.12          # of such a wall that is selected, or linked to an isolated element
+WEAK = 0.35                 # of the opacity: a part of no use
 OFF = {"camkey"}            # at the start: most are outside the room, and only February's triggers use them
 PICKED = (1.0, 0.6, 0.1)    # the colour of the selected element
 # build -> its name, and its short name for the bar. The others are prototypes, named by their date. The place in
@@ -268,7 +275,7 @@ def _forget():
 
 # --- meshes and materials -----------------------------------------------------
 
-def _mesh(name, points, faces, material, uv=None, colours=None, element=None, domain="POINT"):
+def _mesh(name, points, faces, material, uv=None, colours=None, element=None, domain="POINT", opacity=None):
     me = bpy.data.meshes.new(name)
     n = len(faces)
     me.vertices.add(len(points))
@@ -283,6 +290,8 @@ def _mesh(name, points, faces, material, uv=None, colours=None, element=None, do
         me.color_attributes.new("Col", "BYTE_COLOR", domain).data.foreach_set("color_srgb", _rgba(colours).ravel())
     if element is not None:
         me.attributes.new("element", "INT", "FACE").data.foreach_set("value", np.asarray(element, "i"))
+    if opacity is not None:
+        me.attributes.new("opacity", "FLOAT", "FACE").data.foreach_set("value", np.asarray(opacity, "f"))
     me.materials.append(material)
     me.update()
     return me
@@ -348,8 +357,12 @@ def _kind_material(kind):
         m, new, link = _nodes(name)
         emission = new("ShaderNodeEmission")
         emission.inputs[0].default_value = _linear(rgb)
+        if kind in REALM_OF:
+            opacity = new("ShaderNodeAttribute")
+            opacity.attribute_name, alpha = "opacity", opacity.outputs["Fac"]
+            m.use_backface_culling = True
         _surface(new, link, emission, alpha)
-        if alpha < 1:
+        if kind in REALM_OF or alpha < 1:
             m.surface_render_method = "BLENDED"
     return m
 
@@ -453,10 +466,6 @@ def _remove(objects):
     bpy.data.batch_remove([im for im in pictures if not im.users])
 
 
-def _place_in(e, realm):
-    return e.spectral_place if realm == "spectral" and e.spectral_place else e.place
-
-
 def _tubes(ends, radius):
     """(points, faces) of thin tubes, one for each pair of ends."""
     ends = np.asarray(ends, "f").reshape(-1, 2, 3)
@@ -471,20 +480,22 @@ def _tubes(ends, radius):
 
 
 def _figure(e, realm):
-    """[(points, faces)] of an element, in Blender units: its zone, its mark, its path, its box. The same number of
-    points in both realms. Nothing for what has no place."""
+    """[(points, faces)] of an element, in Blender units: its zone, its frame, its mark, its path, its box. The same number
+    of points in both realms. Nothing for what has no place."""
     out = []
     if e.shape:
-        corners = np.array(e.shape, "f") * SCALE
+        corners = np.array(e.shape_in(realm), "f") * SCALE
         front = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
         front *= LIFT / np.maximum(np.linalg.norm(front, axis=1, keepdims=True), 1e-6)
         points = (corners + front[:, None]).reshape(-1, 3)
         out.append((points, np.arange(len(points)).reshape(-1, 3)))
+        if e.outline:
+            out.append(_tubes(points[np.array(e.outline)], FRAME_EDGE))
     if e.kind in GEMS and e.place:
         turn = e.turn * math.tau / 4096
         x, y, z = GEM.T * GEMS[e.kind]
         points = np.stack([x * math.cos(turn) - y * math.sin(turn), x * math.sin(turn) + y * math.cos(turn), z], 1)
-        out.append((points + np.array(_place_in(e, realm), "f") * SCALE, GEM_FACES))
+        out.append((points + np.array(e.place_in(realm), "f") * SCALE, GEM_FACES))
     if e.path:
         keys = np.array(e.path, "f") * SCALE
         for i, key in enumerate(keys):
@@ -498,16 +509,25 @@ def _figure(e, realm):
     return out
 
 
-def _figures(elements, realm):
-    """(points, faces, the number of the element of each face) of all of them."""
+def _figures(elements, realm, part=slice(None)):
+    """(points, faces, the number of the element of each face) of all of them. `part`: only these parts of _figure."""
     points, faces, which, n = [np.zeros((0, 3), "f")], [np.zeros((0, 3), "i")], [], 0
     for i, e in elements:
-        for p, f in _figure(e, realm):
+        for p, f in _figure(e, realm)[part]:
             points.append(p)
             faces.append(f + n)
             which += [i] * len(f)
             n += len(p)
     return np.concatenate(points), np.concatenate(faces), which
+
+
+def _opacities(elements):
+    """The opacity of each face of _figures, for a kind that has a frame."""
+    out = []
+    for _, e in elements:
+        by = WEAK if e.weak else 1
+        out += [KINDS[e.kind][2] * by] * len(e.shape) + [FRAME * by] * (len(TUBE_FACES) * len(e.outline))
+    return out
 
 
 def _label(build):
@@ -569,7 +589,8 @@ def _add_room(scene, room, offset, realm, side=""):
         points, faces, which = _figures(mine, realm)
         if len(faces):
             label = "%s %s" % (name, kind)
-            me = _mesh(label, points, faces, _kind_material(kind), element=which)
+            me = _mesh(label, points, faces, _kind_material(kind), element=which,
+                       opacity=_opacities(mine) if kind in REALM_OF else None)
             _add(_collection("Rewraithed " + kind, root), kind, label, me, about, offset, len(mine), side)
 
 
@@ -601,11 +622,20 @@ def _set_realm(realm):
         me.update()
 
 
+def _in_realm(view, kind):
+    return REALM_OF.get(kind, view.realm) == view.realm
+
+
+def _is_on(view, kind):
+    """Whether the view shows a kind: its overlay is on, and the realm on show has it."""
+    return getattr(view, "show_" + kind) and _in_realm(view, kind)
+
+
 def _set_kinds(view):
     for kind in KINDS:
         c = bpy.data.collections.get("Rewraithed " + kind)
         if c:
-            c.hide_viewport = view.isolate or not getattr(view, "show_" + kind)
+            c.hide_viewport = view.isolate or not _is_on(view, kind)
 
 
 def _standard_colours():
@@ -947,9 +977,9 @@ def _redraw():
 def _anchor(room, e, realm):
     """Where the name of an element goes, in game units: its place, or for an event the middle of all that it uses."""
     if e.place:
-        return np.array(_place_in(e, realm), float)
+        return np.array(e.place_in(realm), float)
     keys = set(e.links)
-    places = [_place_in(x, realm) for x in room.elements if x.key in keys and x.place]
+    places = [x.place_in(realm) for x in room.elements if x.key in keys and x.place]
     return np.mean(places, 0) if places else None
 
 
@@ -977,7 +1007,7 @@ def _places(room, realm):
     known = _game_dir(), room.build, room.unit, realm
     if known not in _PLACES:
         mine = [e for e in room.elements if e.place]
-        _PLACES[known] = (np.array([_place_in(e, realm) for e in mine], float).reshape(-1, 3),
+        _PLACES[known] = (np.array([e.place_in(realm) for e in mine], float).reshape(-1, 3),
                           np.array([e.kind for e in mine]), [e.key for e in mine], [e.label for e in mine])
     return _PLACES[known]
 
@@ -1003,11 +1033,11 @@ def _names(view, rooms, matrix, width, height, measure):
         e = e if its_room is room else None
         links = set(e.links) if e else set()
         places, kinds, keys, labels = _places(room, realm)
-        shown = np.isin(kinds, [k for k in KINDS if getattr(view, "show_" + k)])
+        shown = np.isin(kinds, [k for k in KINDS if _is_on(view, k)])
         near = np.array([2 if e and k == e.key else 1 if k in links else 0 for k in keys], int)
         places = places * SCALE + (0, 0, 0.5) + np.array(offset)
         if view.isolate:
-            shown = near > 0
+            shown = (near > 0) & np.isin(kinds, [k for k in KINDS if _in_realm(view, k)])
         if e and not e.place:                       # an event: its name is there only when it is selected
             anchor = _anchor(room, e, realm)
             if anchor is not None:
@@ -1138,8 +1168,18 @@ def _draw_batch(known, triangles, rgb, alpha, offset):
             _BATCHES[known].draw(shader)
 
 
+def _draw_figures(known, elements, realm, rgb, alpha, offset):
+    """Elements of one kind in one colour. What has a frame gets only that, and a tint: the wall stays visible."""
+    mine = [(0, e) for e in elements]
+    if any(e.outline for e in elements):
+        _draw_batch((*known, "tint"), lambda: _figures(mine, realm, slice(0, 1))[:2], rgb, PICKED_TINT, offset)
+        _draw_batch((*known, "frame"), lambda: _figures(mine, realm, slice(1, 2))[:2], rgb, FRAME, offset)
+    else:
+        _draw_batch(known, lambda: _figures(mine, realm)[:2], rgb, alpha, offset)
+
+
 def _draw_selected(view, space):
-    """The selected element. Isolated: with all that it is linked to."""
+    """The selected element. Isolated: with all that it is linked to, if the realm on show has it."""
     realm = view.realm.lower()
     for room, offset in _rooms_in(space):
         its_room, e = _picked(view, room.build)
@@ -1147,10 +1187,11 @@ def _draw_selected(view, space):
             continue
         links = set(e.links) if view.isolate else ()
         known = room.build, room.unit, realm, e.key
-        _draw_batch(known, lambda: _figures([(0, e)], realm)[:2], PICKED, 0.55, offset)
+        _draw_figures(known, [e], realm, PICKED, 0.55, offset)
         for kind in KINDS if links else ():
-            mine = [(0, x) for x in room.elements if x.kind == kind and x.key in links]
-            _draw_batch((*known, kind), lambda: _figures(mine, realm)[:2], KINDS[kind][1], 0.5, offset)
+            if _in_realm(view, kind):
+                mine = [x for x in room.elements if x.kind == kind and x.key in links]
+                _draw_figures((*known, kind), mine, realm, KINDS[kind][1], 0.5, offset)
 
 
 def _under_mouse(context, x, y):
@@ -1165,8 +1206,8 @@ def _under_mouse(context, x, y):
 
 
 def _hit(context, at, way, space=None):
-    """The first element, or room of the map, that a ray meets. It goes through walls that show their back: the game
-    does not draw those."""
+    """The first element, or room of the map, that a ray meets. It goes through walls that show their back, also
+    through the marks of climbable ones: those are not drawn."""
     layers = context.evaluated_depsgraph_get()
     for _ in range(64):
         hit, place, normal, face, o, _ = context.scene.ray_cast(layers, at, way)
@@ -1174,13 +1215,13 @@ def _hit(context, at, way, space=None):
             return ""
         o = o.original
         kind = o.get(MARK)
-        if space is None or o.local_view_get(space):
+        back = kind in ("room", "map", *REALM_OF) and normal.dot(way) >= 0
+        if not back and (space is None or o.local_view_get(space)):
             number = o.data.attributes["element"].data[face].value if kind in KINDS or kind == "map" else 0
             if kind in KINDS:
                 room = _known(*_about(o))
                 return "%s/%s" % (room.unit, room.elements[number].key) if room else ""
-            if kind not in ("room", "map") or normal.dot(way) < 0:
-                return _units(o)[number] + "/" if kind == "map" else ""
+            return _units(o)[number] + "/" if kind == "map" else ""
         at = place + way * 0.001
     return ""
 
@@ -3408,6 +3449,7 @@ def _realm_update(self, context):
             _show(context)          # other faces are the same there
             return
         _set_realm(self.realm.lower())
+        _set_kinds(self)
         if self.open_unit and self.mode == "COMPARE":
             _comparison(self.open_unit, self.first, self.second, self.realm.lower())
     except ViewError as e:
@@ -3696,12 +3738,12 @@ def _dot(kind):
 
 
 def _counts(view):
-    """{kind: how many are in the rooms on show}, of the rooms in memory."""
+    """{kind: how many are in the rooms on show}, of the rooms in memory. Without walls of no use."""
     out = dict.fromkeys(KINDS, 0)
     rooms = {_about(o) for o in _objects("room")} or {_subject(view)}
     for room in filter(None, (_known(*r) for r in rooms)):
         for e in room.elements:
-            out[e.kind] += 1
+            out[e.kind] += not e.weak
     return out
 
 
@@ -3711,6 +3753,7 @@ def draw_overlays(layout, view):
     for kind, (label, *_) in KINDS.items():
         row = col.row(align=True)
         row.enabled = counts[kind] > 0
+        row.active = _in_realm(view, kind)          # paler, but the eye can be set
         on = getattr(view, "show_" + kind)
         row.prop(view, "show_" + kind, text="", icon="HIDE_OFF" if on else "HIDE_ON", emboss=False)
         row.label(text=label, icon_value=_dot(kind))
@@ -3744,7 +3787,7 @@ def draw_inspector(layout, view):
     box = layout.box().column(align=True)
     values = dict(e.props)
     if e.place:
-        values["Place"] = _place_in(e, view.realm.lower())
+        values["Place"] = e.place_in(view.realm.lower())
     if e.offset is not None:
         values["File offset"] = hex(e.offset)
     for name, value in values.items():

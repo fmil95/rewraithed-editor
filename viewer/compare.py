@@ -4,6 +4,8 @@ Faces are the same when their three corners are at the same places. Another
 texture or light does not count. Elements are matched by kind and name, then by
 place, number and distance. What has no place (an event) is matched by its
 number, then by an equal script. UniqueIDs are no help: each build has its own.
+Climbable walls and gates have neither name nor number. Two of them are the same
+only where they cover each other.
 """
 
 import re
@@ -21,7 +23,8 @@ LEAST = 2               # one equal face after a move is chance. Two agree with 
 PAIRS = 6               # faces of one shape in the first room that a face of the second one is held against
 SPAN = 1 << 20          # more than any coordinate after a move
 ROUNDING = 1            # the prototypes' places are often one unit off: that is no move
-NOT_COMPARED = {"UniqueID", "Stream ID", "Type"}        # each build's own numbers, and the name in other letters
+# each build's own numbers, the name in other letters, and how a wall is cut into faces. _size has the sizes
+NOT_COMPARED = {"UniqueID", "Stream ID", "Type", "Marked faces", "Size"}
 
 
 @dataclass
@@ -127,6 +130,20 @@ def faces(first, second, move, realm="material"):
     return Faces(move, int(same_b.sum()), gone, new, kept)
 
 
+def _place(e):
+    """Its place in the realm that has it."""
+    return e.place_in(e.realm)
+
+
+def _cover(a, b, move):
+    """Whether two marked parts are at the same place, or cover each other. Side by side is not enough."""
+    if np.abs(np.subtract(_place(b), np.add(_place(a), move))).max() <= ROUNDING:
+        return True
+    a, b = (np.reshape(e.shape_in(e.realm), (-1, 3)) for e in (a, b))
+    both = np.minimum(a.max(0) + move, b.max(0)) - np.maximum(a.min(0) + move, b.min(0))
+    return both.min() >= -ROUNDING and (both > ROUNDING).sum() >= 2        # a flat one has no depth
+
+
 def _pairs(mine, others, move):
     """Match two lists of elements of one kind and name: [(element, other)]."""
     def take(test):
@@ -144,7 +161,7 @@ def _pairs(mine, others, move):
         return a.number is not None and a.number == b.number
 
     out = []
-    places = {id(e): np.add(e.place, by) for side, by in ((mine, move), (others, 0)) for e in side
+    places = {id(e): np.add(_place(e), by) for side, by in ((mine, move), (others, 0)) for e in side
               if e.place is not None}
     take(lambda a, b: here(a, b) and numbered(a, b))
     take(here)
@@ -154,7 +171,7 @@ def _pairs(mine, others, move):
                  for i, a in enumerate(mine) for j, b in enumerate(others) if id(a) in places and id(b) in places)
     left, right = dict(enumerate(mine)), dict(enumerate(others))
     for _, i, j in far:
-        if i in left and j in right:
+        if i in left and j in right and (left[i].realm == "both" or _cover(left[i], right[j], move)):
             out.append((left.pop(i), right.pop(j)))
     return out, list(left.values()), list(right.values())
 
@@ -194,10 +211,10 @@ def _path(a, b, move):
 
 
 def _size(a, b):
-    if a.box is None or b.box is None:
+    old, new = (e.props.get("Size") or e.box and np.subtract(e.box[1], e.box[0]) for e in (a, b))
+    if old is None or new is None or np.abs(np.subtract(new, old)).max() <= ROUNDING:
         return []
-    old, new = (np.subtract(e.box[1], e.box[0]) for e in (a, b))
-    return ["Size: %d %d %d to %d %d %d" % (*old, *new)] if np.abs(new - old).max() > ROUNDING else []
+    return ["Size: %s to %s" % tuple(" ".join(map(str, size)) for size in (old, new))]
 
 
 def elements(first, second, move):
@@ -212,7 +229,7 @@ def elements(first, second, move):
         out += [Change("removed", a, None) for a in gone] + [Change("added", None, b) for b in new]
         for a, b in pairs:
             if a.place is not None and b.place is not None:
-                by = np.subtract(b.place, np.add(a.place, move))
+                by = np.subtract(_place(b), np.add(_place(a), move))
                 if np.abs(by).max() > ROUNDING:
                     out.append(Change("moved", a, b, ["by %d %d %d" % tuple(by)]))
             what = _script(a, b) if a.script or b.script else \
