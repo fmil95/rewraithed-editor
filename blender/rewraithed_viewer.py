@@ -1,15 +1,17 @@
 """Rewraithed level viewer: look at the game's rooms in Blender.
 
-It has two tabs in the 3D view's sidebar (N key). "Viewer" shows a room of any
+It has three tabs in the 3D view's sidebar (N key). "Viewer" shows a room of any
 build in the game folder, in both realms. It shows the doorways, triggers,
 objects and paths too, and the scripts that use them. It can join the rooms
-behind the doorways. "Maps" has every room, by area. "Viewer Layout" shows the
-same in a workspace of its own.
+behind the doorways. "Maps" has every room, by area. "Characters" has Raziel,
+the monsters and the others, each as a model with its animations. "Viewer
+Layout" shows the same in a workspace of its own.
 
-The bar above the 3D view has three modes. Level is one build of the room, and
+The bar above the 3D view has four modes. Level is one build of the room, and
 Page Up and Page Down go to the next. Compare is two builds: one at a time, both
 in one picture, or side by side with one camera. Map is an area or all rooms,
-each at its place. From Above looks straight down.
+each at its place. Characters is one character, and Compare shows two builds of
+it side by side. From Above looks straight down.
 
 A build can have the whole room at another place. Then the viewer moves it, so
 that the common walls stay.
@@ -25,10 +27,10 @@ window follows from them too (_layout), also after an undo.
 bl_info = {
     "name": "Rewraithed level viewer",
     "author": "rewraithed",
-    "version": (0, 3, 0),
+    "version": (0, 4, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar > Viewer",
-    "description": "Look at Soul Reaver's rooms, in every build that you have",
+    "description": "Look at Soul Reaver's rooms and characters, in every build that you have",
     "category": "3D View",
 }
 
@@ -47,7 +49,8 @@ import bpy.utils.previews
 import gpu
 import numpy as np
 from bpy.app.handlers import persistent
-from bpy.props import BoolProperty, CollectionProperty, EnumProperty, IntProperty, PointerProperty, StringProperty
+from bpy.props import (BoolProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty, PointerProperty,
+                       StringProperty)
 from bpy_extras import view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Matrix, Vector
@@ -93,6 +96,11 @@ WAIT = "wait"               # what the work of the map yields when the window ca
 NEAR_ROOM = 160             # points on the screen: a room of the map that is larger shows its name
 GAP_COLOUR = (1.0, 0.12, 0.10)      # the line between two doorways that do not meet on the map
 AREA_COLOUR = (0.95, 0.95, 0.95)    # the name of an area
+LOOKS = {"TEXTURED": "Textured", "UNTEXTURED": "Untextured", "WIREFRAME": "Wireframe"}
+# look of a character without its textures -> the colour of a face, of an edge, and whether a side in the shade is darker
+PLAIN = {"UNTEXTURED": ((0.60, 0.61, 0.64), (0.80, 0.81, 0.84), True), "WIREFRAME": ((0.27, 0.28, 0.32), PICKED, False)}
+FRONT = (Matrix.Rotation(-0.42, 4, "Z") @ Matrix.Rotation(math.tau / 4 - 0.18, 4, "X")).to_quaternion()     # models look along -Y
+FIRST_ROOMS = 12            # of a character, before "more"
 TILE = 2048                 # a picture is drawn in parts of this size: a graphics card has a limit
 WORKSPACE = "Viewer"        # the name of the workspace that this add-on makes. MARK tells that it is ours
 TEXT = "Rewraithed script"  # the name of the text below its 3D view. MARK again
@@ -175,6 +183,12 @@ _BATCHES = {}       # what the selection looks like, ready to draw
 _WORLDS = {}        # (game folder, build) -> _World: where all of its rooms are
 _MAP = {}           # the map that loads now: its work (a generator, see _end_map), how far it is, what is wrong
 _CAMERAS = {}       # 3D view -> its camera from before From Above
+_CASTS = {}         # (game folder, build) -> ({name: characters.Character}, why there are none)
+_FINDING = {}       # the same -> the work that is not done yet, and what it has found
+_MODELS = {}        # (game folder, build, name, number) -> characters.Model
+_CLIPS = {}         # (game folder, build, name) -> its animations: [animation.Clip]
+_MOVES = {}         # (game folder, build, name, number of the animation) -> animation.Moves
+_IN_ROOM = {}       # 3D view -> its camera from before a character
 
 
 def _remaster_dir():
@@ -247,13 +261,14 @@ def _forget():
     _end_map()
     for b in _BUILDS.values():
         b.close()
-    for known in (_BUILDS, _ROOMS, _COMPARED, _MAPS, _ITEMS, _UNSUPPORTED, _PLACES, _BATCHES, _WORLDS, _MAP):
+    for known in (_BUILDS, _ROOMS, _COMPARED, _MAPS, _ITEMS, _UNSUPPORTED, _PLACES, _BATCHES, _WORLDS, _MAP, _CASTS, _FINDING,
+                  _MODELS, _CLIPS, _MOVES):
         known.clear()
 
 
 # --- meshes and materials -----------------------------------------------------
 
-def _mesh(name, points, faces, material, uv=None, colours=None, element=None):
+def _mesh(name, points, faces, material, uv=None, colours=None, element=None, domain="POINT"):
     me = bpy.data.meshes.new(name)
     n = len(faces)
     me.vertices.add(len(points))
@@ -265,7 +280,7 @@ def _mesh(name, points, faces, material, uv=None, colours=None, element=None):
     if uv is not None:
         me.uv_layers.new(name="UV").data.foreach_set("uv", np.asarray(uv, "f").ravel())
     if colours is not None:
-        me.color_attributes.new("Col", "BYTE_COLOR", "POINT").data.foreach_set("color_srgb", _rgba(colours).ravel())
+        me.color_attributes.new("Col", "BYTE_COLOR", domain).data.foreach_set("color_srgb", _rgba(colours).ravel())
     if element is not None:
         me.attributes.new("element", "INT", "FACE").data.foreach_set("value", np.asarray(element, "i"))
     me.materials.append(material)
@@ -339,29 +354,51 @@ def _kind_material(kind):
     return m
 
 
+def _one_colour(new, link, rgb, shade=True):
+    """One colour. `shade`: darker on the sides that look away from a light, so that the shape stays visible."""
+    emission = new("ShaderNodeEmission")
+    emission.inputs[0].default_value = _linear(rgb)
+    if shade:
+        normal, light, scale = new("ShaderNodeNewGeometry"), new("ShaderNodeVectorMath"), new("ShaderNodeMapRange")
+        light.operation, light.inputs[1].default_value = "DOT_PRODUCT", (0.35, -0.45, 0.82)
+        scale.inputs[1].default_value, scale.inputs[3].default_value = -1, 0.25
+        link(normal.outputs["Normal"], light.inputs[0])
+        link(light.outputs["Value"], scale.inputs[0])
+        link(scale.outputs[0], emission.inputs[1])
+    return emission
+
+
 def _overlay_material(which):
-    """One colour, darker on the sides that look away from a light, so that the shape stays visible."""
     name = "Rewraithed %s faces" % which
     m = bpy.data.materials.get(name)
     if m is None:
         m, new, link = _nodes(name)
-        normal, light, scale = new("ShaderNodeNewGeometry"), new("ShaderNodeVectorMath"), new("ShaderNodeMapRange")
-        light.operation, light.inputs[1].default_value = "DOT_PRODUCT", (0.35, -0.45, 0.82)
-        scale.inputs[1].default_value, scale.inputs[3].default_value = -1, 0.25
-        emission = new("ShaderNodeEmission")
-        emission.inputs[0].default_value = _linear(OVERLAY[which])
-        link(normal.outputs["Normal"], light.inputs[0])
-        link(light.outputs["Value"], scale.inputs[0])
-        link(scale.outputs[0], emission.inputs[1])
-        _surface(new, link, emission, 1.0)
+        _surface(new, link, _one_colour(new, link, OVERLAY[which]), 1.0)
         m.use_backface_culling = True
     return m
 
 
-def _picture(name, atlas):
-    """The atlas as an image."""
-    h, w = atlas.image.shape[:2]
-    return _packed(name, _library("picture").png(atlas.image), w, h)
+def _plain_material(look):
+    """A character without its textures, with the edges of its faces."""
+    name = "Rewraithed " + LOOKS[look].lower()
+    m = bpy.data.materials.get(name)
+    if m is None:
+        m, new, link = _nodes(name)
+        face, edge, shade = PLAIN[look]
+        wire, mix = new("ShaderNodeWireframe"), new("ShaderNodeMixShader")
+        wire.use_pixel_size, wire.inputs[0].default_value = True, 1.0
+        link(wire.outputs[0], mix.inputs[0])
+        link(_one_colour(new, link, face, shade).outputs[0], mix.inputs[1])
+        link(_one_colour(new, link, edge, False).outputs[0], mix.inputs[2])
+        _surface(new, link, mix, 1.0)
+        m.use_backface_culling = True
+    return m
+
+
+def _picture(name, pixels):
+    """An image from bytes (height, width, 4), the top row first."""
+    h, w = pixels.shape[:2]
+    return _packed(name, _library("picture").png(pixels), w, h)
 
 
 def _packed(name, png, width, height):
@@ -391,7 +428,8 @@ def _objects(kind=None):
 
 
 def _about(o):
-    """(build, unit) of the room that an object belongs to. A part of the map has more than one (_units)."""
+    """(build, unit) of the room that an object belongs to, or (build, name) of a character. A part of the map has more
+    than one room (_units)."""
     return o["rewr_build"], o["rewr_unit"]
 
 
@@ -405,7 +443,9 @@ def _remove(objects):
     one after the other takes seconds for a whole map."""
     meshes = {o.data for o in objects}
     materials = {m for me in meshes for m in me.materials if m}
+    marks = {o.animation_data.action for o in objects if o.animation_data and o.animation_data.action}
     bpy.data.batch_remove(objects)
+    bpy.data.batch_remove([a for a in marks if not a.users])
     bpy.data.batch_remove([me for me in meshes if not me.users])
     materials = [m for m in materials if not m.users]
     pictures = {n.image for m in materials for n in m.node_tree.nodes if n.type == "TEX_IMAGE" and n.image}
@@ -493,7 +533,7 @@ def _place(offset):
 
 def _room_mesh(name, room, realm):
     textured = room.atlas is not None
-    material = _game_material(name, _picture(name, room.atlas) if textured else None)
+    material = _game_material(name, _picture(name, room.atlas.image) if textured else None)
     return _mesh(name, room.positions[realm] * SCALE, room.faces[room.drawn], material, room.uv() if textured else None,
                  room.colours[realm])
 
@@ -507,20 +547,21 @@ def _set_room_mesh(me, room, realm):
     me.update()
 
 
-def _add(collection, kind, name, me, room, offset, count, side=""):
-    """An object of the add-on, with what the panels tell about it. `count`: its faces, or its elements."""
+def _add(collection, kind, name, me, about, offset, count, side=""):
+    """An object of the add-on, with what the panels tell about it. `about`: see _about. `count`: its faces, or its
+    elements."""
     o = bpy.data.objects.new(name, me)
     o.location = _place(offset)
-    o[MARK], o["rewr_unit"], o["rewr_build"], o["rewr_count"], o["rewr_side"] = kind, room.unit, room.build, count, side
+    o[MARK], (o["rewr_build"], o["rewr_unit"]), o["rewr_count"], o["rewr_side"] = kind, about, count, side
     collection.objects.link(o)
     return o
 
 
 def _add_room(scene, room, offset, realm, side=""):
     """An object for the room, and one for each kind of element that has a place. `side`: which of two views has it."""
-    root = _collection(ROOT, scene.collection)
+    root, about = _collection(ROOT, scene.collection), (room.build, room.unit)
     name, count = "%s (%s)" % (room.unit, room.build), int(room.drawn.sum())
-    _add(_collection("Rewraithed room", root), "room", name, _room_mesh(name, room, realm), room, offset, count, side)
+    _add(_collection("Rewraithed room", root), "room", name, _room_mesh(name, room, realm), about, offset, count, side)
     for kind in KINDS:
         mine = [(i, e) for i, e in enumerate(room.elements) if e.kind == kind]
         if not mine:
@@ -529,7 +570,7 @@ def _add_room(scene, room, offset, realm, side=""):
         if len(faces):
             label = "%s %s" % (name, kind)
             me = _mesh(label, points, faces, _kind_material(kind), element=which)
-            _add(_collection("Rewraithed " + kind, root), kind, label, me, room, offset, len(mine), side)
+            _add(_collection("Rewraithed " + kind, root), kind, label, me, about, offset, len(mine), side)
 
 
 def _add_overlay(scene, first, second, faces, offset, realm):
@@ -540,7 +581,7 @@ def _add_overlay(scene, first, second, faces, offset, realm):
                                   ("new", second, faces.second, offset)):
         name = "%s %s" % (room.unit, which)
         me = _mesh(name, room.positions[realm] * SCALE, room.faces[mask], _overlay_material(which))
-        _add(c, "overlay", name, me, room, by, int(mask.sum()))
+        _add(c, "overlay", name, me, (room.build, room.unit), by, int(mask.sum()))
 
 
 def _set_realm(realm):
@@ -580,15 +621,15 @@ def _box_around(objects):
     return tuple(Vector([f(p[k] for p in points) for k in range(3)]) for f in (min, max)) if points else None
 
 
-def _look(objects):
+def _look(objects, away=0.7):
     """Every 3D view: the game's colours, and the objects in sight."""
     _standard_colours()
-    _look_at(*_box_around(objects))
+    _look_at(*_box_around(objects), away)
 
 
-def _look_at(lo, hi):
-    """Every 3D view has a box in sight. From above it fills the view."""
-    middle, far = (lo + hi) / 2, max((hi - lo).length * 0.7, 1.0)
+def _look_at(lo, hi, away=0.7):
+    """Every 3D view has a box in sight. From above it fills the view. `away`: how far, for a box of size 1."""
+    middle, far = (lo + hi) / 2, max((hi - lo).length * away, 1.0)
     for area in _views():
         space = area.spaces.active
         space.shading.type = "MATERIAL"
@@ -647,7 +688,7 @@ def _window(at):
 
 # the properties that tell what is on show (RewraithedView)
 STATE = ("open_unit", "open_build", "versions", "anchor", "joined", "mode", "compare_view", "first", "second", "shown",
-         "map_unit", "map_area")
+         "map_unit", "map_area", "character", "character_build", "character_first", "model", "clip", "clip_first")
 
 
 def _on_show(state, realm, problems):
@@ -679,6 +720,11 @@ def _on_show(state, realm, problems):
     return both if state.compare_view == "SIDE" else [r for r in both if r[2] == state.shown]
 
 
+def _keep(view, state):
+    for k in STATE:
+        setattr(view, k, getattr(state, k))
+
+
 def _show(context, **change):
     """Show the present state with some changes. Returns the rooms' problems. When a room cannot be read, that is a
     ViewError, and all stays as it is."""
@@ -687,8 +733,10 @@ def _show(context, **change):
     state = SimpleNamespace(**{**{k: getattr(view, k) for k in STATE}, **change})
     realm = view.realm.lower()
     if state.mode == "MAP":
-        _show_map(view, state)
+        _show_map(context, view, state)
         return problems
+    if state.mode == "CHARACTER":
+        return _show_character(context, view, state)
     try:
         found = _on_show(state, realm, problems)
     except (_library("scene").RoomError, _library("sources").BuildError, OSError) as e:
@@ -700,29 +748,63 @@ def _show(context, **change):
     else:
         for room, offset, side in found:
             _add_room(context.scene, room, offset, realm, side)
-    for k in STATE:
-        setattr(view, k, getattr(state, k))
+    _keep(view, state)
     _set_areas(view)
     _set_kinds(view)            # a collection that is new
     _keep_selection(view, before)
+    _end_clip(context.scene)
     context.view_layer.update()
     _layout()
     return problems
 
 
-def _show_map(view, state):
+def _show_map(context, view, state):
     """_show for the map. Its rooms come later, area by area: _map_work."""
     state.open_build = state.open_build or view.build
     _build(state.open_build)
     _clear(maps=False)
     _remove([o for o in _objects("map") if o["rewr_build"] != state.open_build])
     look = view.mode != "MAP" or view.map_area != state.map_area
-    for k in STATE:
-        setattr(view, k, getattr(state, k))
+    _keep(view, state)
     _write_text(view)
     _set_areas(view)
+    _end_clip(context.scene)
     _start_map(look)
     _layout()
+
+
+def _show_character(context, view, state):
+    """_show for one character: of one version, or of two side by side."""
+    builds, name = [b for b in (state.character_first, state.character_build) if b], state.character
+    cast = [_character(b, name) for b in builds]
+    if state.model >= min(who.models for who in cast):      # another version of it can have more
+        state.model = 0
+    known = all((_game_dir(), b, name, state.model) in _MODELS for b in builds)
+    models = [_model(b, name, state.model) for b in builds]
+    moves = all(len(m.parents) == who.bones for m, who in zip(models, cast))
+    if not moves:                           # a flat picture of it: there is nothing to move
+        state.clip = state.clip_first = -1
+    for build in builds:
+        if _clip_in(state, build) >= 0:
+            _moves(build, name, _clip_in(state, build))
+    if state.character_first:
+        _character_comparison(name, *builds, state.model)
+    _end_map()
+    # another animation moves the same objects. But the user can have deleted one
+    same = known and len(_objects("character")) == len(builds) and \
+        all(getattr(view, k) == getattr(state, k) for k in ("mode", "character", "character_build", "character_first", "model"))
+    if not same:
+        _clear(maps=False)
+        for model, side in zip(models, ("first", "second") if state.character_first else ("",)):
+            _add_character(context.scene, model, view.look, side)
+    _keep(view, state)
+    _write_text(view)
+    _set_areas(view)
+    _fill_clips(view, moves)
+    _start_clip(context.scene)
+    context.view_layer.update()
+    _layout()
+    return [p for m in models for p in m.problems]
 
 
 # --- the selected element -----------------------------------------------------
@@ -795,6 +877,8 @@ def _script_text(view, change=None):
     `change`: that one, when nothing on show has it."""
     if view.mode == "MAP":
         return "Click a room on the map. Level opens it, with its scripts"
+    if view.mode == "CHARACTER":
+        return "The scripts belong to the rooms: Level goes back to them"
     if not view.open_unit:
         return "Open a room: on the left, in Maps"
     room, e = _picked(view)
@@ -978,6 +1062,8 @@ def _draw_elements():
     size = context.preferences.system.ui_scale * 13
     names, lines = _all_names(context, context.region_data.perspective_matrix, region.width, region.height, size)
     _draw_names_and_lines(names, lines, size, view.mode != "MAP")
+    if view.mode == "CHARACTER":
+        _draw_title(context, _character_label(view), _clip_label(context.scene, _build_in(view, area)), size)
     _NAMES[area.as_pointer()] = [(x - 5, y - 4, x + w + 5, y + h + 4, key) for x, y, w, h, key, *_ in names]
 
 
@@ -1031,6 +1117,8 @@ def _draw_marks():
     gpu.state.blend_set("ALPHA")
     if view.mode == "MAP":
         _draw_map_marks(view)
+    elif view.mode == "CHARACTER":
+        _draw_bones(view)
     elif view.selected:
         _draw_selected(view, space)
     gpu.state.blend_set("NONE")
@@ -1402,6 +1490,607 @@ def _draw_map_marks(view):
         gpu.state.line_width_set(1)
 
 
+# --- characters ---------------------------------------------------------------
+#
+# The characters of a version follow from its files, and that takes up to a second. So a timer reads them (_cast_step),
+# and makes the portraits, a part for each redraw. A panel asks for what it lacks with _ask. What a person clicks does
+# not wait for the timer: _cast reads the rest at once.
+
+_WANTED = set()     # what the timer has to do besides the list of the version on show: "all"
+_FACES = {}         # the portraits: Blender's previews, by the digest of the character. So they never get old
+
+
+def _cast(build):
+    """{name: characters.Character} of a build."""
+    key = _game_dir(), build
+    while key not in _CASTS:
+        _find_part(key)
+    cast, problem = _CASTS[key]
+    if problem:
+        raise ViewError(problem)
+    return cast
+
+
+def _find_part(key):
+    """One step of _cast."""
+    try:
+        if key not in _FINDING:
+            _FINDING[key] = _library("characters").find(_build(key[1])), {}
+        work, cast = _FINDING[key]
+        for found in work:
+            if found:
+                cast[found.name] = found
+            return
+        _CASTS[key] = cast, ""
+    except (ViewError, OSError, ValueError) as e:
+        _CASTS[key] = {}, str(e)
+    _FINDING.pop(key, None)
+
+
+def _known_cast(build):
+    """_cast(), or {} if it is not in memory. For draw(): that must not read a file."""
+    return _CASTS.get((_game_dir(), build), ({}, ""))[0]
+
+
+def _character(build, name):
+    who = _cast(build).get(name)
+    if who is None:
+        raise ViewError("%s has no %s" % (_label(build), name or "characters"))
+    return who
+
+
+def _model(build, name, number):
+    key = _game_dir(), build, name, number
+    if key not in _MODELS:
+        characters = _library("characters")
+        try:
+            _MODELS[key] = characters.load(_build(build), _character(build, name), number)
+        except characters.CharacterError as e:
+            raise ViewError(str(e))
+    return _MODELS[key]
+
+
+def _known_model(view, build):
+    """The model on show in this version, if it is in memory, or None."""
+    return _MODELS.get((_game_dir(), build, view.character, view.model))
+
+
+def _ask(*more):
+    """For draw(): the timer reads what is missing. `more`: "all" for the portraits and the other versions too."""
+    _WANTED.update(more)
+    if not bpy.app.background and not bpy.app.timers.is_registered(_cast_step) and _missing(bpy.context.scene.rewr_viewer):
+        bpy.app.timers.register(_cast_step, first_interval=0.01)
+
+
+def _missing(view):
+    """What the timer does next: (build, None) is a part of its list, (build, character) a portrait. None: nothing."""
+    game, everything = _game_dir(), "all" in _WANTED
+    near = dict.fromkeys(b for b in ((view.build, view.character_build) if everything else (_subject(view)[0],)) if b)
+    for build in near:
+        if (game, build) not in _CASTS:
+            return build, None
+    if everything:
+        faces = _faces()
+        for build in near:
+            for who in _CASTS[game, build][0].values():
+                if who.digest not in faces:
+                    return build, who
+        for build, *_ in _build_items(view, None):
+            if (game, build) not in _CASTS:
+                return build, None
+    return None
+
+
+def _cast_step():
+    if _RUNNING:                # the window changes: that goes first
+        return 0.1
+    view, end, new = bpy.context.scene.rewr_viewer, time.perf_counter() + MAP_STEP, False
+    try:
+        while time.perf_counter() < end:
+            todo = _missing(view)
+            if todo is None:
+                _WANTED.clear()
+                _redraw()
+                return None
+            build, who = todo
+            key = _game_dir(), build
+            if who:
+                _add_face(build, who)
+            while key not in _CASTS and time.perf_counter() < end:
+                _find_part(key)
+            new = new or key in _CASTS
+    except Exception:           # a timer has nobody to tell
+        traceback.print_exc()
+        _WANTED.clear()
+        return None
+    if new:
+        _redraw()
+    return 0.01
+
+
+def _faces():
+    if "all" not in _FACES:
+        _FACES["all"] = bpy.utils.previews.new()
+    return _FACES["all"]
+
+
+def _add_face(build, who):
+    """The portrait of a character. One that cannot be read has an empty one."""
+    portrait = _library("portrait")
+    try:
+        model = _library("characters").load(_build(build), who)
+        pixels = portrait.draw(_opening(build, who, model), model)
+    except (ViewError, _library("characters").CharacterError) as e:
+        print("Rewraithed viewer:", e)
+        pixels = np.zeros((portrait.SIDE, portrait.SIDE, 4), "u1")
+    face, large = _faces().new(who.digest), pixels[::-1] / np.float32(255)
+    small = large.reshape(portrait.SIDE // 3, 3, portrait.SIDE // 3, 3, 4).mean((1, 3))       # for the list
+    for size, colours, kind in ((portrait.SIDE, large, "image"), (portrait.SIDE // 3, small, "icon")):
+        setattr(face, kind + "_size", (size, size))
+        setattr(face, kind + "_pixels_float", colours.ravel().tolist())
+
+
+def _opening(build, who, model):
+    """Where the vertices are in the pose that a character opens with."""
+    animation, number = _library("animation"), _first_clip(build, who.name)
+    if number < 0:
+        return model.rest()[0]
+    return model.posed(*animation.pose(animation.load(_build(build), who, number, model, keys=1), 0))[0]
+
+
+def _face(who):
+    """The number of its portrait, for an icon. 0: it is not there yet."""
+    faces = _faces()
+    return faces[who.digest].icon_id if who.digest in faces else 0
+
+
+def _who(view, build=None):
+    """The characters.Character on show, or the same one in another version. None: not there, or not known yet."""
+    return _known_cast(build or view.character_build).get(view.character)
+
+
+def _character_label(view):
+    who = _who(view)
+    return who.label if who else view.character
+
+
+def _add_character(scene, model, look, side=""):
+    """An object with a material for each of LOOKS: the picture is there also when another one is on show."""
+    name, points = "%s (%s)" % (model.name, model.build), model.rest()[0]
+    me = _mesh(name, points * SCALE, model.faces, _game_material(name, _picture(name, model.image)), model.uv,
+               model.colours.repeat(3, 0), domain="CORNER")
+    for other in PLAIN:
+        me.materials.append(_plain_material(other))
+    c = _collection("Rewraithed character", _collection(ROOT, scene.collection))
+    _add(c, "character", name, me, (model.build, model.name), (0, 0, 0), len(model.faces), side)
+    _set_look(look)
+
+
+def _set_look(look):
+    for o in _objects("character"):
+        me = o.data
+        me.polygons.foreach_set("material_index", np.full(len(me.polygons), list(LOOKS).index(look), "i"))
+        me.update()
+
+
+def _draw_bones(view):
+    """A line from each bone to its parent, also where the body hides it."""
+    build = _build_in(view, bpy.context.area)
+    model = _known_model(view, build)
+    if model is None or not view.show_bones:
+        return
+
+    def lines():
+        points, places = (a * SCALE for a in _pose(bpy.context.scene, model))
+        ends = [(places[parent], places[i]) for i, parent in enumerate(model.parents) if 0 <= parent < i]
+        return _tubes(ends, np.linalg.norm(np.ptp(points, 0)) * 0.005 if len(points) else 1)
+    _draw_batch((BONES, build), lines, PICKED, 1.0, (0, 0, 0))
+
+
+def _forget_bones():
+    for known in [k for k in _BATCHES if k[0] == BONES]:
+        del _BATCHES[known]
+
+
+def _draw_title(context, text, below, size):
+    """In the upper left corner, beside Blender's own bars and below its own text."""
+    over = {r.type: r for r in context.area.regions if r.width > 1 and r.height > 1}
+    left = over["TOOLS"].width if "TOOLS" in over else 0
+    top = sum(over[kind].height for kind in ("HEADER", "TOOL_HEADER") if kind in over)
+    top += size * 2.8 * context.space_data.overlay.show_text
+    for line, high, rgb, at in ((text, 1.7, (1, 1, 1), 2.6), (below, 1.15, PICKED, 4.6)):
+        blf.size(0, size * high)
+        blf.color(0, *rgb, 1)
+        blf.position(0, left + size * 1.6, context.region.height - top - size * at, 0)
+        blf.draw(0, line)
+
+
+def _open_character(context, name="", build="", model=0, first=""):
+    """Show a character. `first`: beside its version in that build. The camera goes to it, but not from one version of it
+    to another. There it goes on with the same animation. Another character opens with its stance."""
+    view = context.scene.rewr_viewer
+    build = build or view.build
+    if not name:
+        name = next(iter(_library("characters").groups(_cast(build).values())), ("", []))[1]
+        name = name[0].name if name else ""
+    before = view.mode, view.character
+    clip_first, clip = _clips_to_show(view, name, first, build)
+    cameras = {space.as_pointer(): _camera_of(space) for space in _spaces()}
+    problems = _show(context, mode="CHARACTER", character=name, character_build=build, character_first=first, model=model,
+                     clip=clip, clip_first=clip_first)
+    if view.character != before[1] and view.kept:
+        _set_time(context.scene, 0)
+    if before[0] in ("LEVEL", "COMPARE"):
+        _IN_ROOM.clear()
+        _IN_ROOM.update(cameras)
+    if before != (view.mode, view.character):
+        _look(_objects("character"), 1.4)
+    if before[0] != "CHARACTER" and not view.above:
+        for space in _spaces():
+            space.region_3d.view_rotation = FRONT
+    if build in {i[0] for i in _build_items(view, context)}:
+        view.build = build
+    return problems
+
+
+def _camera_of(space):
+    camera = space.region_3d
+    return camera.view_location.copy(), camera.view_rotation.copy(), camera.view_distance
+
+
+def _back_to_room():
+    """After a character: each view looks where it looked in the room."""
+    _look(_objects("room") + _objects("overlay"))
+    for space in _spaces():
+        if space.as_pointer() in _IN_ROOM:
+            camera = space.region_3d
+            camera.view_location, camera.view_rotation, camera.view_distance = _IN_ROOM[space.as_pointer()]
+    _IN_ROOM.clear()
+
+
+def _character_versions(view):
+    """[(build, the character in it or None, whether it has the files of the version before)], of the lists that are read."""
+    out, last = [], None
+    for build, *_ in _build_items(view, None):
+        who = _who(view, build)
+        out.append((build, who, bool(who) and who.digest == last))
+        last = who.digest if who else last
+    return out
+
+
+def _character_comparison(name, first, second, model):
+    """(characters.Changes of a model, animation.pairs) of a character between two builds."""
+    key = _game_dir(), name, first, second, "character", model
+    if key not in _COMPARED:
+        changes = _library("characters").compare(_model(first, name, model), _model(second, name, model))
+        _COMPARED[key] = changes, _library("animation").pairs(_clips(first, name), _clips(second, name))
+    return _COMPARED[key]
+
+
+def _character_changes(view):
+    """_character_comparison of the two versions on show, or None. For draw(): it must not read a file."""
+    return _COMPARED.get((_game_dir(), view.character, view.character_first, view.character_build, "character", view.model))
+
+
+# --- animations ---------------------------------------------------------------
+#
+# Blender's own time is that of the animation: frame 0 is its first key. So Blender's play, timeline and keys for it all
+# work, and _on_frame moves the mesh after each change of the frame. The scene's start and end stay as they are: the
+# animation is the scene's preview range. The frame and the preview range of before are in the scene ("kept"), and come
+# back with _end_clip. The marks in the timeline are keys of an object of ours, for a property that nothing reads.
+
+BONES = "bones"             # in _BATCHES, with a build: the bones of the pose on show
+KEY_MARK = "rewr_key"
+_LAST = {}                  # while it plays: "frame", the one before
+
+
+def _clips(build, name):
+    """The animations of a character, from memory if they are there."""
+    key = _game_dir(), build, name
+    if key not in _CLIPS:
+        who = _cast(build).get(name)
+        try:
+            _CLIPS[key] = _library("animation").clips(_build(build), who) if who else []
+        except _library("characters").CharacterError as e:
+            raise ViewError(str(e))
+    return _CLIPS[key]
+
+
+def _moves(build, name, number):
+    key = _game_dir(), build, name, number
+    if key not in _MOVES:
+        try:
+            _MOVES[key] = _library("animation").load(_build(build), _character(build, name), number, _model(build, name, 0))
+        except _library("characters").CharacterError as e:
+            raise ViewError(str(e))
+    return _MOVES[key]
+
+
+def _clip_in(view, build):
+    """The number of the animation that this version of the character shows. -1: none."""
+    return view.clip if build == view.character_build else view.clip_first
+
+
+def _moves_in(view, build):
+    """The values of the animation that this version of the character has on show, if they are in memory, or None. For
+    draw() and while it plays."""
+    return _MOVES.get((_game_dir(), build, view.character, _clip_in(view, build))) if view.mode == "CHARACTER" else None
+
+
+def _moves_on_show(view):
+    """The same for the time and its keys: of two versions the longer animation. The other one waits at its last key."""
+    both = [_moves_in(view, build) for build in (view.character_build, view.character_first) if build]
+    return max((m for m in both if m), key=lambda m: m.last, default=None)
+
+
+def _first_clip(build, name):
+    """The number of the animation that a character opens with: its stance, or else its first one. -1: none."""
+    good = [c for c in _clips(build, name) if not c.problem]
+    stance = _library("animation").STANCE
+    return next((c.number for c in good if stance in c.names), min((c.number for c in good), default=-1))
+
+
+def _twin_clip(name, first, second, number):
+    """The number that an animation of one version of a character has in another one. -1: that has none that can be shown."""
+    if first == second or number < 0:
+        return number
+    pairs = _library("animation").pairs(_clips(first, name), _clips(second, name))
+    return next((b.number for a, b in pairs if a and b and a.number == number and not b.problem), -1)
+
+
+def _clips_to_show(view, name, first, build):
+    """(clip_first, clip) for a character in two builds, or in one if `first` is empty. The same character goes on with the
+    animation on show, another one begins with its stance."""
+    if name != view.character:
+        clip = _first_clip(build, name)
+        return (_twin_clip(name, build, first, clip) if clip >= 0 else _first_clip(first, name)) if first else -1, clip
+    now, number = view.character_build, view.clip
+    if number < 0 and view.character_first:         # only the left one has it
+        now, number = view.character_first, view.clip_first
+    try:
+        clip = _twin_clip(name, now, build, number)
+        if not first:
+            return -1, clip
+        return _twin_clip(name, build, first, clip) if clip >= 0 else _twin_clip(name, now, first, number), clip
+    except ViewError:               # that version is not there any more
+        return -1, -1
+
+
+def _fill_clips(view, moves):
+    """The rows of the Animations panel: an animation, or the same one in two versions. `moves`: the model has the bones
+    for them."""
+    first, second, name = view.character_first, view.character_build, view.character
+    if not moves:
+        found = []
+    elif first:
+        found = _character_comparison(name, first, second, view.model)[1]
+    else:
+        found = [(None, c) for c in _clips(second, name)]
+    view.clips.clear()
+    row = view.clips.add()
+    row.name, row.about = "No Animation", "All bones straight"
+    for pair in found:
+        _fill_clip(view.clips.add(), pair, (first, second))
+    # as a value: _clip_row_update would play it
+    view["clip_row"] = next((i for i, row in enumerate(view.clips) if _is_on_show(view, row)), 0)
+
+
+def _fill_clip(row, pair, builds):
+    """One row, from one of animation.pairs(). A version where it is damaged shows nothing, but its tooltip says why. If
+    it can be shown in none, the row is off."""
+    there = [(c, b) for c, b in zip(pair, builds) if c]
+    good = [c for c, _ in there if not c.problem]
+    named = good[-1] if good else there[-1][0]
+    row.name, row.problem, row.length = named.label, named.problem, max(c.length for c, _ in there)
+    row.first, row.number = (c.number if c and (c in good or not good) else -1 for c in pair)
+    row.about = "\n".join(("%s: " % _short(b) if builds[0] else "") + _about_clip(c) for c, b in there)
+    if builds[0]:
+        row.change = _clip_change(*pair)
+        row.missing = next(("%s %s" % ("Damaged in" if c else "Not in", _short(b))
+                            for c, b in zip(pair, builds) if c not in good), "")
+
+
+def _clip_change(first, second):
+    """One of CHANGES, "same", or "" for one that is damaged in both versions: then nothing tells."""
+    if not first or not second:
+        return "added" if second else "removed"
+    if first.problem and second.problem:
+        return ""
+    return "same" if first.digest == second.digest else "changed"
+
+
+def _clip_number(row):
+    """Its number in the list."""
+    number = row.number if row.number >= 0 else row.first
+    return str(number) if number >= 0 else ""
+
+
+def _is_on_show(view, row):
+    return (row.first, row.number) == (view.clip_first, view.clip)
+
+
+def _about_clip(c):
+    """What the tooltip tells."""
+    lines = ["Animation %d: %s" % (c.number, " / ".join(c.names) or "the game's data has no name for it")]
+    lines += ["It cannot be shown: " + c.problem if c.problem else "%d keys" % c.keys]
+    lines += ["It belongs to the object %s" % c.owner] * bool(c.owner)
+    return ". ".join(lines)
+
+
+def _second(scene):
+    """Frames for one second of an animation."""
+    return scene.render.fps / scene.render.fps_base / scene.rewr_viewer.laid_speed
+
+
+def _time(scene):
+    """The time of the animation, in ms."""
+    return (scene.frame_current + scene.frame_subframe) * 1000 / _second(scene)
+
+
+def _set_time(scene, time):
+    _LAST.clear()               # a step back from here is not the end of the animation
+    frame = max(time, 0) * _second(scene) / 1000
+    whole = math.floor(frame + 1e-4)
+    scene.frame_set(whole, subframe=max(frame - whole, 0))
+
+
+def _start_clip(scene, time=None):
+    """The scene's time becomes that of the animation on show, or goes back to its own without one. `time`: go there.
+    None: stay, as far as the animation goes."""
+    view = scene.rewr_viewer
+    moves = _moves_on_show(view)
+    if moves is None:
+        _end_clip(scene)
+        _mark_keys(scene, None)
+        _set_pose(scene)
+        return
+    if not view.kept:
+        view.kept = "%d %r %d %d %d %d" % (scene.frame_current, scene.frame_subframe, scene.use_preview_range,
+                                           scene.frame_preview_start, scene.frame_preview_end, scene.show_keys_from_selected_only)
+        scene.show_keys_from_selected_only = False      # else the timeline has no marks
+        time = time or 0
+    time = min(_time(scene) if time is None else time, moves.last)
+    view.laid_speed = view.speed
+    scene.use_preview_range = True              # first: it sets both ends, if they are the same
+    scene.frame_preview_start = 0
+    scene.frame_preview_end = math.ceil(moves.last * _second(scene) / 1000 - 1e-4)
+    _mark_keys(scene, moves)
+    _set_time(scene, time)      # _on_frame moves the mesh
+
+
+def _end_clip(scene):
+    """Blender's time as it was before the first animation."""
+    view = scene.rewr_viewer
+    if not view.kept:
+        return
+    _stop()
+    frame, part, use, start, end, selected = view.kept.split()
+    view.kept = ""
+    scene.use_preview_range = True
+    scene.frame_preview_start, scene.frame_preview_end = int(start), int(end)
+    scene.use_preview_range, scene.show_keys_from_selected_only = use == "1", selected == "1"
+    scene.frame_set(int(frame), subframe=float(part))
+
+
+def _mark_keys(scene, moves):
+    """A mark in the timeline for each key. None: no marks."""
+    for o in _objects("character"):
+        old = o.animation_data.action if o.animation_data else None
+        o.animation_data_clear()
+        if old and not old.users:
+            bpy.data.actions.remove(old)
+        for key in range(len(moves.values) if moves else 0):
+            o[KEY_MARK] = float(key)
+            o.keyframe_insert('["%s"]' % KEY_MARK, frame=key * moves.step * _second(scene) / 1000)
+
+
+def _pose(scene, model):
+    """(where each vertex is, where each bone is) now."""
+    view = scene.rewr_viewer
+    moves = _moves_in(view, model.build)
+    if moves is None or len(moves.values[0]) != len(model.places):
+        return model.rest()
+    time = moves.last if _LAST.get("ended") else _time(scene)
+    return model.posed(*_library("animation").pose(moves, time, view.stay))
+
+
+def _set_pose(scene):
+    """Move the mesh of the character on show, or both."""
+    view = scene.rewr_viewer
+    _forget_bones()
+    for o in _objects("character"):
+        model = _known_model(view, _about(o)[0])
+        if model and len(o.data.vertices) == len(model.vertices):
+            o.data.vertices.foreach_set("co", np.asarray(_pose(scene, model)[0] * SCALE, "f").ravel())
+            o.data.update()
+
+
+def _playing():
+    return any(w.screen.is_animation_playing for w in bpy.context.window_manager.windows)
+
+
+def _play():
+    """With `sync` Blender leaves out frames when it is late, so the speed is right."""
+    if not bpy.app.background and not _playing():
+        with bpy.context.temp_override(window=_this_window()):
+            bpy.ops.screen.animation_play(sync=True)
+
+
+def _stop():
+    _LAST.clear()
+    if not bpy.app.background and _playing():
+        with bpy.context.temp_override(window=_this_window()):
+            bpy.ops.screen.animation_cancel(restore_frame=False)
+
+
+@persistent
+def _on_frame(scene, *_):
+    """After each change of the frame: by play, by a click in the timeline, by a key."""
+    view = getattr(scene, "rewr_viewer", None)
+    if view is None or view.mode != "CHARACTER" or not view.kept or "ended" in _LAST:
+        return
+    if not _playing() or any(w.screen.is_scrubbing for w in bpy.context.window_manager.windows):
+        _LAST.clear()
+    else:
+        # Blender always begins again. It can leave out the last frame, so it was there if the frame goes back
+        before, _LAST["frame"] = _LAST.get("frame"), scene.frame_current
+        if not view.repeat and before is not None and scene.frame_current < before:
+            _LAST["ended"] = True           # until the timer has stopped it, the last key stays on show
+            bpy.app.timers.register(_stop_at_the_end, first_interval=0.0)
+    _set_pose(scene)
+
+
+@persistent
+def _on_play(*_):
+    """The button in the panel is Play or Pause, whoever starts or stops it."""
+    _redraw()
+
+
+def _stop_at_the_end():
+    """A handler of the frame must not stop what calls it."""
+    scene = bpy.context.scene
+    moves = _moves_on_show(scene.rewr_viewer) if "ended" in _LAST else None
+    if moves:                   # else something else was clicked since then
+        _stop()
+        _set_time(scene, moves.last)
+        _redraw()
+
+
+def _speed_update(self, context):
+    """The same place in the animation, at another frame."""
+    if self.kept:
+        _start_clip(context.scene)
+        _layout()
+
+
+def _stay_update(self, context):
+    _set_pose(context.scene)
+    _redraw()
+
+
+def _clip_row_update(self, context):
+    """A click beside the button of a row."""
+    row = self.clips[self.clip_row] if 0 <= self.clip_row < len(self.clips) else None
+    if row and not _is_on_show(self, row) and not row.problem:
+        bpy.ops.rewr_view.clip("EXEC_DEFAULT", True, number=row.number, first=row.first)
+
+
+def _clip_label(scene, build):
+    """"Attack 2, key 10 of 23", for the 3D view of a version. Or why it stands still."""
+    view = scene.rewr_viewer
+    moves = _moves_in(view, build)
+    if moves is None:
+        return next((row.missing for row in view.clips if _is_on_show(view, row)), "")
+    clips = _CLIPS.get((_game_dir(), build, view.character), ())
+    name = next((c.label for c in clips if c.number == _clip_in(view, build)), "")
+    return "%s   key %d of %d" % (name, _key_now(scene, moves) + 1, len(moves.values))
+
+
+def _key_now(scene, moves):
+    """The key that the time is at, or behind."""
+    return min(int((_time(scene) + 0.5) // moves.step), len(moves.values) - 1)
+
+
 # --- from above, and a picture ------------------------------------------------
 
 # Material Preview shows its light behind the rooms. Black is that light at 0: the rooms do not use it
@@ -1437,7 +2126,7 @@ def _box_on_show():
     world = _world(view) if view.mode == "MAP" else None
     if world:
         return world.box(world.look_at([u for u in world.units if _on_map(view, world, u)] or world.units))
-    return _box_around(_objects("room") + _objects("overlay"))
+    return _box_around(_objects("room") + _objects("overlay") + _objects("character"))
 
 
 def _tiles(length, tile):
@@ -1531,6 +2220,16 @@ def _side(area):
                  for side, p in (("first", first), ("second", second)) if p == at), "")
 
 
+def _two(view):
+    """The builds of the two versions on show, of a room or of a character."""
+    return (view.character_first, view.character_build) if view.mode == "CHARACTER" else (view.first, view.second)
+
+
+def _build_in(view, area):
+    """The version of the character that a 3D view shows."""
+    return view.character_first if area and _side(area) == "first" and view.character_first else view.character_build
+
+
 def _in(window, area):
     return bpy.context.temp_override(window=window, area=area, region=_region(area))
 
@@ -1566,7 +2265,7 @@ def _open_view():
 
 
 def _fill_views():
-    """Each view gets its own room, as Blender's local view. The selection of the user stays."""
+    """Each view gets its own room or character, as Blender's local view. The selection of the user stays."""
     main, mine = _areas()
     if not main or not mine:
         return
@@ -1577,12 +2276,12 @@ def _fill_views():
     mine[1].spaces.active.show_region_ui = False
     for there, side in ((main, "first"), (mine, "second")):
         objects = [o for o in _objects() if o.get("rewr_side") == side]
-        room = next((o for o in objects if o[MARK] == "room"), None)
-        if room is None:
+        shown = next((o for o in objects if o[MARK] in ("room", "character")), None)
+        if shown is None:
             continue
         for o in layer.objects:
-            o.select_set(o == room)
-        layer.objects.active = room
+            o.select_set(o == shown)
+        layer.objects.active = shown
         with _in(*there):
             bpy.ops.view3d.localview(frame_selected=False)
         for o in objects:
@@ -1590,6 +2289,10 @@ def _fill_views():
     for o in layer.objects:
         o.select_set(o.name in selected)
     layer.objects.active = layer.objects.get(active)
+    _share_camera()
+
+
+def _share_camera():
     _CAMERA["last"] = None
     if not bpy.app.timers.is_registered(_one_camera):
         bpy.app.timers.register(_one_camera)
@@ -1618,7 +2321,16 @@ def _one_camera():
 
 
 def _side_by_side(view):
+    if view.mode == "CHARACTER":
+        return bool(view.character_first)
     return bool(view.open_unit) and view.mode == "COMPARE" and view.compare_view == "SIDE"
+
+
+def _views_are_filled():
+    """Both views have what they must show: after another animation of the same characters."""
+    return all(_areas()) and all(there[1].spaces.active.local_view and
+                                 all(o.local_view_get(there[1].spaces.active) == (o.get("rewr_side") == side) for o in _objects())
+                                 for there, side in zip(_areas(), ("first", "second")))
 
 
 def _layout():
@@ -1630,7 +2342,12 @@ def _layout():
     window = _this_window()
     if "workspace" in _RUNNING or window.screen.show_fullscreen:       # both call this again when they end
         return
+    if _lower_areas(window):
+        _steps("below", _change_below, _whole_animation)
     if _side_by_side(bpy.context.scene.rewr_viewer):
+        if "side" not in _RUNNING and _views_are_filled():
+            _share_camera()             # that stops when another screen is on show
+            return
         if not _areas()[0]:
             views = _views_in(window.screen)
             if not views:
@@ -1684,6 +2401,9 @@ def _after_undo(*_):
         _start_map()
     else:
         _end_map()
+    if _LAST and not view.kept:                 # it is a step from before the animation that plays
+        _stop()
+    _forget_bones()                             # they are those of another frame. The mesh came back with it
     _layout()
 
 
@@ -1693,6 +2413,8 @@ def _after_load(*_):
     _RUNNING.clear()
     _SCREENS.clear()
     _CAMERAS.clear()
+    _IN_ROOM.clear()
+    _LAST.clear()
     _end_map()
     _remove([o for o in _objects("map") if not _units(o)])      # version 0.2.0 had an object for each room
     view = bpy.context.scene.rewr_viewer
@@ -1716,10 +2438,21 @@ def _after_load(*_):
 
 
 def _read_again():
-    """The rooms of a saved file: it has their meshes, but not what the panels and the names tell."""
-    for o in _objects("room"):
+    """The rooms and the character of a saved file: it has their meshes, but not what the panels and the names tell."""
+    view = bpy.context.scene.rewr_viewer
+    for o in _objects("room") + _objects("character"):
         try:
-            _room(*_about(o))
+            if o[MARK] == "room":
+                _room(*_about(o))
+                continue
+            build, name = _about(o)
+            _model(build, name, view.model)
+            _clips(build, name)
+            if _clip_in(view, build) >= 0:
+                _moves(build, name, _clip_in(view, build))
+            if view.character_first:
+                _character_comparison(name, view.character_first, view.character_build, view.model)
+            _set_pose(bpy.context.scene)
         except ViewError as e:
             print("Rewraithed viewer:", e)
     _redraw()
@@ -1730,11 +2463,10 @@ def _draw_build():
     area, window = bpy.context.area, bpy.context.window
     if window and _screen_changed(window):          # Blender tells nobody else
         bpy.app.timers.register(_layout, first_interval=0.01)
-    side = _side(area) if area else ""
-    if not side:
+    side, view = _side(area) if area else "", bpy.context.scene.rewr_viewer
+    if not side or not _side_by_side(view):         # the second view is about to close
         return
-    view = bpy.context.scene.rewr_viewer
-    name = _short(getattr(view, side))
+    name = _short(_two(view)[side == "second"])
     blf.size(0, 22)
     blf.enable(0, blf.SHADOW)
     blf.shadow(0, 5, 0, 0, 0, 1)
@@ -1770,6 +2502,32 @@ def _show_text():
     for space in _text_views() if text else ():
         if space.text != text:
             space.text = text
+
+
+def _lower_areas(window):
+    """The area below the 3D view of the workspace. It has the script, or the timeline of a character: then the script
+    is still among the things that it goes back to."""
+    return [a for a in window.screen.areas if a.type in ("TEXT_EDITOR", "DOPESHEET_EDITOR") and
+            any(s.type == "TEXT_EDITOR" for s in a.spaces)] if window.workspace.get(MARK) else []
+
+
+def _change_below():
+    window, timeline = _this_window(), bpy.context.scene.rewr_viewer.mode == "CHARACTER"
+    for area in _lower_areas(window):
+        if timeline != (area.type == "DOPESHEET_EDITOR"):
+            with bpy.context.temp_override(window=window, area=area):
+                area.ui_type = "TIMELINE" if timeline else "TEXT_EDITOR"
+        if timeline:                # only the marks of the character, not the keys of the user's own things
+            area.spaces.active.dopesheet.filter_collection = bpy.data.collections.get("Rewraithed character")
+    _show_text()
+
+
+def _whole_animation():
+    window = _this_window()
+    for area in _lower_areas(window) if bpy.context.scene.rewr_viewer.kept else ():
+        if area.type == "DOPESHEET_EDITOR":
+            with _in(window, area):
+                bpy.ops.action.view_all()
 
 
 def _new_workspace():
@@ -2008,6 +2766,8 @@ class REWR_VIEW_OT_reload(bpy.types.Operator):
                 _show(context)
             elif view.open_unit:
                 _show(context, versions=_versions(view.open_unit))
+            elif view.mode == "CHARACTER":
+                _show(context)
         except ViewError as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
@@ -2021,7 +2781,7 @@ class _Shows:
     @classmethod
     def poll(cls, context):
         view = context.scene.rewr_viewer
-        return bool(view.open_unit) or view.mode == "MAP"
+        return bool(view.open_unit) or view.mode in ("MAP", "CHARACTER")
 
     def change(self, context, **change):
         view = context.scene.rewr_viewer
@@ -2035,10 +2795,13 @@ class _Shows:
         return {"FINISHED"}
 
 
-def _versions_to_show(context):
-    """The builds that have the room, or on the map all that are here."""
-    view = context.scene.rewr_viewer
-    return [i[0] for i in _build_items(view, context)] if view.mode == "MAP" else _have(view.versions)
+def _versions_on_show(view):
+    """The builds that have the room or the character, as _versions() has them. On the map all that are here."""
+    if view.mode == "MAP":
+        return " ".join(i[0] for i in _build_items(view, None))
+    if view.mode == "CHARACTER":
+        return " ".join(build + "=" * same if who else "-" + build for build, who, same in _character_versions(view))
+    return view.versions
 
 
 class REWR_VIEW_OT_show(_Shows, bpy.types.Operator):
@@ -2052,24 +2815,33 @@ class REWR_VIEW_OT_show(_Shows, bpy.types.Operator):
     def description(cls, context, properties):
         what, value = properties.what, properties.value
         if what == "mode":
-            return {"LEVEL": "One version of the room", "COMPARE": "Two versions of the room",
+            return {"LEVEL": "One version of the room", "COMPARE": "Two versions of the room, or of the character on show",
                     "MAP": "All rooms of this version, each at its place"}.get(value, "")
         if what == "compare_view":
             return {"TOGGLE": "One of the two versions. Page Up and Page Down change to the other one",
                     "OVERLAY": "Both in one picture: grey faces are the same, red ones are removed, green ones are new",
                     "SIDE": "Two views with one camera"}.get(value, "")
-        name = _label(value) if value in _versions_to_show(context) else value
-        same = value + "=" in context.scene.rewr_viewer.versions.split()
+        versions = _versions_on_show(context.scene.rewr_viewer)
+        name = _label(value) if value in _have(versions) else value
+        same = value + "=" in versions.split()
         return name + ". The same files as the version before it" * same
 
     def execute(self, context):
         view, change = context.scene.rewr_viewer, {self.what: self.value}
-        builds = _versions_to_show(context)
+        characters = view.mode == "CHARACTER" and (self.what in ("first", "second") or change == {"mode": "COMPARE"})
+        for build, *_ in _build_items(view, context) if characters else ():     # the timer can still be at work
+            try:
+                _cast(build)
+            except ViewError:           # a version that cannot be read is off in the menus
+                pass
+        builds = _have(_versions_on_show(view))
         allowed = {"mode": ("LEVEL", "COMPARE", "MAP"), "compare_view": VIEWS, "shown": ("first", "second"),
                    "open_build": builds, "first": builds, "second": builds}
         if self.value not in allowed.get(self.what, ()):
             self.report({"ERROR"}, "There is no %s %r here" % (self.what, self.value))
             return {"CANCELLED"}
+        if characters:
+            return self.compare_characters(context, view)
         if change == {"mode": "MAP"}:
             build, unit = _subject(view)
             unit = view.map_unit if view.mode == "MAP" else unit
@@ -2081,6 +2853,10 @@ class REWR_VIEW_OT_show(_Shows, bpy.types.Operator):
                 return {"FINISHED"}
         if change == {"mode": "LEVEL"} and view.mode == "COMPARE":
             change["open_build"] = _subject(view)[0]
+        from_character = view.mode == "CHARACTER" and self.value == "LEVEL"
+        if from_character and not view.open_unit:
+            self.report({"ERROR"}, "Open a room first: in the tab Maps")
+            return {"CANCELLED"}
         if change == {"mode": "COMPARE"} and view.mode == "LEVEL":
             pair = _pair(view.versions, view.open_build, view.first)
             if pair is None:
@@ -2090,7 +2866,28 @@ class REWR_VIEW_OT_show(_Shows, bpy.types.Operator):
         for one, other in (("first", "second"), ("second", "first")):
             if self.what == one and self.value == getattr(view, other):         # the same one twice: change places
                 change[other] = getattr(view, one)
-        return self.change(context, **change)
+        done = self.change(context, **change)
+        if from_character and done == {"FINISHED"}:
+            _back_to_room()
+        return done
+
+    def compare_characters(self, context, view):
+        """Two versions of the character on show, side by side."""
+        pair = {"first": view.character_first, "second": view.character_build}
+        if self.what in pair:
+            other = "second" if self.what == "first" else "first"
+            if pair[other] == self.value:       # the same one twice: change places
+                pair[other] = pair[self.what]
+            pair[self.what] = self.value
+        found = _pair(_versions_on_show(view), pair["second"], pair["first"])
+        try:
+            if found is None:
+                raise ViewError("Only one version of %s is here" % _character_label(view))
+            _open_character(context, view.character, found[1], view.model, found[0])
+        except ViewError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        return {"FINISHED"}
 
     def leave_map(self, context):
         """Open the room that was clicked on the map. False: that is not possible."""
@@ -2110,18 +2907,151 @@ class REWR_VIEW_OT_show(_Shows, bpy.types.Operator):
 class REWR_VIEW_OT_step(_Shows, bpy.types.Operator):
     bl_idname = "rewr_view.step"
     bl_label = "Next Version"
-    bl_description = "Show the next or the previous version of the room"
+    bl_description = "Show the next or the previous version of the room, or of the character"
 
     by: IntProperty(default=1)
 
     def execute(self, context):
         view = context.scene.rewr_viewer
-        have = _versions_to_show(context)
+        if view.mode == "CHARACTER":
+            return {"CANCELLED"} if view.character_first else self.step_character(context, view)
+        have = _have(_versions_on_show(view))
         if view.mode != "COMPARE" and len(have) > 1 and view.open_build in have:
             return self.change(context, open_build=have[(have.index(view.open_build) + self.by) % len(have)])
         if view.mode == "COMPARE" and view.compare_view == "TOGGLE":
             return self.change(context, shown="first" if view.shown == "second" else "second")
         return {"CANCELLED"}
+
+    def step_character(self, context, view):
+        builds = [i[0] for i in _build_items(view, context)]
+        at = builds.index(view.character_build) if view.character_build in builds else 0
+        for i in range(1, len(builds)):
+            build = builds[(at + i * self.by) % len(builds)]
+            try:
+                there = view.character in _cast(build)
+            except ViewError:               # that version cannot be read: the one after it
+                there = False
+            if there:
+                _open_character(context, view.character, build, view.model)
+                return {"FINISHED"}
+        return {"CANCELLED"}
+
+
+class REWR_VIEW_OT_character(bpy.types.Operator):
+    bl_idname = "rewr_view.character"
+    bl_label = "Characters"
+    bl_options = {"UNDO"}
+
+    name: StringProperty(options={"SKIP_SAVE"})         # empty: the one from before, or the first one
+    build: StringProperty(options={"SKIP_SAVE"})        # empty: the one in the menu
+    model: IntProperty(default=-1, options={"SKIP_SAVE"})       # -1: the same as now, or the first one of another character
+
+    @classmethod
+    def description(cls, context, properties):
+        if not properties.name:
+            return "Raziel, the monsters and the others, one version at a time"
+        if properties.model >= 0:
+            return "Another model of the same character. All of them have the same bones, or it is only a part"
+        return "Show this character" + (" in %s" % _label(properties.build) if properties.build else "")
+
+    def execute(self, context):
+        view = context.scene.rewr_viewer
+        name = self.name or view.character
+        model = self.model if self.model >= 0 else view.model if name == view.character else 0
+        build = self.build or (view.character_build if not self.name and view.character else view.build)
+        # a click in the list keeps both versions. The button in the bar goes back to one
+        first = view.character_first if self.name and view.mode == "CHARACTER" else ""
+        if first and first == build:            # the menu has the left version now: change places
+            first = view.character_build
+        try:
+            if first and name not in _cast(first):
+                self.report({"INFO"}, "%s is not in %s: here is only %s" % (name, _label(first), _label(build)))
+                first = ""
+            problems = _open_character(context, name, build, model, first)
+        except ViewError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        for p in problems:
+            self.report({"WARNING"}, "%s: %s" % (view.character, p))
+        return {"FINISHED"}
+
+
+class REWR_VIEW_OT_clip(bpy.types.Operator):
+    bl_idname = "rewr_view.clip"
+    bl_label = "Show Animation"
+    bl_options = {"UNDO"}
+
+    number: IntProperty(default=-1, options={"SKIP_SAVE"})      # -1: none
+    first: IntProperty(default=-1, options={"SKIP_SAVE"})       # the same for the left one of two versions
+    row: IntProperty(default=-1, options={"SKIP_SAVE"})         # for its tooltip
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene.rewr_viewer.mode == "CHARACTER"
+
+    @classmethod
+    def description(cls, context, properties):
+        rows = context.scene.rewr_viewer.clips
+        return rows[properties.row].about if 0 <= properties.row < len(rows) else ""
+
+    def execute(self, context):
+        view = context.scene.rewr_viewer
+        try:
+            _show(context, clip=self.number, clip_first=self.first if view.character_first else -1)
+        except ViewError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        if view.kept:
+            _set_time(context.scene, 0)
+            _play()
+        return {"FINISHED"}
+
+
+class _OnClip:
+    """An operator for the animation on show."""
+
+    @classmethod
+    def poll(cls, context):
+        return _moves_on_show(context.scene.rewr_viewer) is not None
+
+
+class REWR_VIEW_OT_play(_OnClip, bpy.types.Operator):
+    bl_idname = "rewr_view.play"
+    bl_label = "Play"
+    bl_description = "Play the animation, or stop it where it is. At its end it begins again"
+
+    def execute(self, context):
+        scene, moves = context.scene, _moves_on_show(context.scene.rewr_viewer)
+        if _playing():
+            _stop()
+        else:
+            if _time(scene) > moves.last - 1:
+                _set_time(scene, 0)
+            _play()
+        _redraw()
+        return {"FINISHED"}
+
+
+class REWR_VIEW_OT_key(_OnClip, bpy.types.Operator):
+    bl_idname = "rewr_view.key"
+    bl_label = "Go to Key"
+
+    to: EnumProperty(items=[("FIRST", "First Key", ""), ("BACK", "One Key Back", ""), ("NEXT", "Next Key", ""), ("LAST", "Last Key", "")])
+
+    @classmethod
+    def description(cls, context, properties):
+        return {"FIRST": "Go to the first key", "BACK": "Go to the key before", "NEXT": "Go to the next key",
+                "LAST": "Go to the last key"}[properties.to] + ", and stop there"
+
+    def execute(self, context):
+        scene, moves = context.scene, _moves_on_show(context.scene.rewr_viewer)
+        _stop()
+        now, last = _key_now(scene, moves), len(moves.values) - 1
+        between = _time(scene) > now * moves.step + 0.5
+        key = {"FIRST": 0, "BACK": now if between else now - 1, "NEXT": now + 1, "LAST": last}[self.to]
+        _set_time(scene, min(max(key, 0), last) * moves.step)
+        _redraw()
+        return {"FINISHED"}
 
 
 class REWR_VIEW_OT_select(bpy.types.Operator):
@@ -2298,8 +3228,12 @@ class REWR_VIEW_OT_picture(bpy.types.Operator):
 
     def invoke(self, context, event):
         view = context.scene.rewr_viewer
-        name = view.open_unit if view.mode != "MAP" else view.map_area.lower().replace(" ", "-") or "map"
-        self.filepath = "%s-%s%s.png" % (name, _subject(view)[0], "-above" if view.above else "")
+        name, build = view.open_unit, _subject(view)[0]
+        if view.mode == "MAP":
+            name = view.map_area.lower().replace(" ", "-") or "map"
+        elif view.mode == "CHARACTER":
+            name, build = view.character, _build_in(view, context.area)
+        self.filepath = "%s-%s%s.png" % (name, build, "-above" if view.above else "")
         self.at = context.area.as_pointer() if context.area and context.area.type == "VIEW_3D" else 0
         context.window_manager.fileselect_add(self)
         return {"RUNNING_MODAL"}
@@ -2467,6 +3401,7 @@ def _changes(view):
 def _realm_update(self, context):
     if self.mode == "MAP":
         _start_map()
+    if self.mode in ("MAP", "CHARACTER"):       # the realm of the room counts again when it is on show
         return
     try:
         if self.open_unit and self.mode == "COMPARE" and self.compare_view == "OVERLAY":
@@ -2488,6 +3423,17 @@ class RewraithedRow(bpy.types.PropertyGroup):
 
 class RewraithedLine(bpy.types.PropertyGroup):
     """A line of the script on show: its name."""
+
+
+class RewraithedClip(bpy.types.PropertyGroup):
+    """A row of the Animations panel: an animation, or the same one in two versions. Its name is the animation's."""
+    number: IntProperty(default=-1)     # -1: this version does not show it
+    first: IntProperty(default=-1)      # of two versions: its number in the left one
+    length: IntProperty()               # ms
+    problem: StringProperty()           # why it cannot be shown
+    about: StringProperty()             # the tooltip
+    change: StringProperty()            # of two versions: _clip_change()
+    missing: StringProperty()           # and what the view without it says
 
 
 def _row_update(self, context):
@@ -2528,17 +3474,44 @@ class RewraithedView(bpy.types.PropertyGroup):
     versions: StringProperty()                      # _versions()
     anchor: StringProperty()                        # the build whose places the others are moved to
     joined: IntProperty()                           # Level: how many neighbours
-    mode: StringProperty(default="LEVEL")           # or COMPARE, or MAP
+    mode: StringProperty(default="LEVEL")           # or COMPARE, MAP, CHARACTER
     compare_view: StringProperty(default="OVERLAY")     # one of VIEWS
     first: StringProperty()                         # Compare: from this build
     second: StringProperty()                        # to this one
     shown: StringProperty(default="second")         # One at a time: which of the two
     map_unit: StringProperty()                      # Map: the room that was clicked
     map_area: StringProperty()                      # Map: only this area (areas.groups). Empty: all
-    # not a part of STATE: they change how the map or the room looks, not what is there
+    character: StringProperty()                     # Characters: which one
+    character_build: StringProperty()               # its version. The room keeps its own
+    character_first: StringProperty()               # side by side with this one, on the left. Empty: one version
+    model: IntProperty()                            # and which of its models
+    clip: IntProperty(default=-1)                   # and which of its animations. -1: none
+    clip_first: IntProperty(default=-1)             # the same for the left one
+    # not a part of STATE: they change how it looks, not what is there
     map_hidden: StringProperty()                    # the rows of the Areas panel that are off, as one text
     above: BoolProperty(name="From Above", update=_above_update,
                         description="Look straight down, with north at the top. Again: the camera of before")
+    look: EnumProperty(name="Show As", update=lambda self, c: _set_look(self.look), items=[
+        ("TEXTURED", "Textured", "As in the game, without its light"),
+        ("UNTEXTURED", "Untextured", "The shape alone, in one colour"),
+        ("WIREFRAME", "Wireframe", "The edges of all faces")])
+    clips: CollectionProperty(type=RewraithedClip)
+    clip_row: IntProperty(update=_clip_row_update, options={"SKIP_SAVE"})
+    clip_search: StringProperty(name="Search", options={"TEXTEDIT_UPDATE"}, description="Part of a name, or a number")
+    only_changed: BoolProperty(name="Only Changed", description="Hide the animations that are the same in both versions")
+    speed: FloatProperty(name="Speed", default=1, min=0.1, max=4, soft_max=2, update=_speed_update,
+                         description="1 is as fast as in the game")
+    laid_speed: FloatProperty(default=1)            # the speed that the frames on show are for
+    repeat: BoolProperty(name="Repeat", default=True, description="Begin again after the last key")
+    stay: BoolProperty(name="Stay in Place", default=True, update=_stay_update,
+                       description="Off: the character goes as far as the animation takes it")
+    kept: StringProperty()                          # the scene's frame and preview range from before an animation, see _start_clip
+    show_bones: BoolProperty(name="Bones", update=lambda self, c: _redraw(), description="The bones, also behind the body")
+    character_search: StringProperty(name="Search", options={"TEXTEDIT_UPDATE"},
+                                     description="Part of a name, of the game's own name or of a group")
+    character_list: EnumProperty(name="Show", default="PORTRAITS", items=[
+        ("LIST", "List", "One row for each character, with the number of its animations", "LONGDISPLAY", 0),
+        ("PORTRAITS", "Portraits", "A picture of each character", "IMGDISPLAY", 1)])
 
 
 for _kind, (_name, *_) in KINDS.items():
@@ -2617,6 +3590,9 @@ class _Room:
             draw_map(layout, view)
             layout.row().prop(view, "realm", expand=True)
             return
+        if view.mode == "CHARACTER":
+            layout.box().label(text="%s (%s)" % (_character_label(view), " to ".join(_short(b) for b in _two(view) if b)))
+            return
         if not view.open_unit:
             return
         if view.mode == "COMPARE":
@@ -2661,16 +3637,23 @@ def draw_compare(layout, view):
         o.what, o.value = "mode", "COMPARE"
         return
     faces = found[0]
-    for label, count, icon in (("Same faces", faces.same, "STRIP_COLOR_09"),
-                               ("Removed", int(faces.first.sum()), "STRIP_COLOR_01"),
-                               ("New", int(faces.second.sum()), "STRIP_COLOR_04")):
-        row = box.row()
-        row.label(text=label, icon=icon)
-        _right(row).label(text=format(count, ","))
+    _face_rows(box, faces.same, int(faces.first.sum()), int(faces.second.sum()))
     if not faces.same:
         box.label(text="No face is the same", icon="ERROR")
     elif faces.move.any():
         box.label(text="Room moved by %d, %d, %d" % tuple(faces.move))
+
+
+def _face_rows(box, same, removed, new):
+    for label, count, icon in (("Same faces", same, "STRIP_COLOR_09"), ("Removed", removed, "STRIP_COLOR_01"),
+                               ("New", new, "STRIP_COLOR_04")):
+        _count_row(box, label, count, icon)
+
+
+def _count_row(box, label, count, icon):
+    row = box.row()
+    row.label(text=label, icon=icon)
+    _right(row).label(text=format(count, ","))
 
 
 def draw_changes(layout, view):
@@ -2771,6 +3754,12 @@ def draw_inspector(layout, view):
     o = row.operator("rewr_view.select", text="Go to", icon="VIEWZOOM")
     o.target, o.go = view.selected, True
     row.prop(view, "isolate", toggle=True, icon="HIDE_OFF")
+    if e.kind == "object":
+        if e.name.lower() in _known_cast(room.build):
+            o = layout.operator("rewr_view.character", text="Show Character", icon="ARMATURE_DATA")
+            o.name, o.build = e.name.lower(), room.build
+        else:
+            _ask()
 
 
 def _far_name(target):
@@ -2839,13 +3828,42 @@ class REWR_VIEW_UL_script(bpy.types.UIList):
         pass
 
 
+class REWR_VIEW_UL_clips(bpy.types.UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_property, index=0):
+        row = layout.row(align=True)
+        row.enabled = not item.problem
+        number, end = row.row(), row.row()
+        number.ui_units_x = 1.6
+        number.enabled = False
+        number.label(text=_clip_number(item))
+        mark = "ERROR" if item.problem else CHANGES[item.change][1] if item.change in CHANGES else "NONE"
+        o = end.operator("rewr_view.clip", text=item.name, depress=_is_on_show(data, item), icon=mark)
+        o.number, o.first, o.row = item.number, item.first, index
+        length = row.row()
+        length.ui_units_x, length.alignment, length.enabled = 2.2, "RIGHT", False
+        length.label(text="%.1f s" % (item.length / 1000) if item.length else "")
+
+    def draw_filter(self, context, layout):
+        pass
+
+    def filter_items(self, context, data, property):
+        text = data.clip_search.strip().lower()
+
+        def fits(row):
+            if data.only_changed and row.change == "same":
+                return False
+            names = [row.name] + [line.partition(". ")[0] for line in row.about.split("\n")]
+            return not text or text == _clip_number(row) or text in " ".join(names).lower()
+        return [self.bitflag_filter_item if fits(row) else 0 for row in getattr(data, property)], []
+
+
 class _Open:
     """A panel about the room on show."""
 
     @classmethod
     def poll(cls, context):
         view = context.scene.rewr_viewer
-        return bool(view.mode != "MAP" and view.open_unit and _known(*_subject(view)))
+        return bool(view.mode in ("LEVEL", "COMPARE") and view.open_unit and _known(*_subject(view)))
 
 
 class _Marks(_Open):
@@ -2957,6 +3975,77 @@ class _Maps:
         draw_maps(self.layout, context.scene.rewr_viewer)
 
 
+class _Characters:
+    """Every character of a version of the game. A click shows it."""
+    bl_label = "Characters"
+
+    def draw(self, context):
+        if not _game_dir():
+            self.layout.label(text="Set the Rewraithed Folder in the preferences", icon="ERROR")
+            return
+        if not _in_viewer(context):         # there it is in the panel above
+            self.layout.prop(context.scene.rewr_viewer, "build", text="")
+        wide = context.region.width / context.preferences.system.ui_scale if context.region else 0
+        draw_characters(self.layout, context.scene.rewr_viewer, max(int(wide / 90), 2))
+
+
+class _CharacterList(_Characters):
+    """In the column it is there when it is needed. From a room, the bar leads to it."""
+    bl_label = "Characters"
+
+    @classmethod
+    def poll(cls, context):
+        view = context.scene.rewr_viewer
+        return view.mode == "CHARACTER" or view.mode == "LEVEL" and not view.open_unit
+
+
+class _OnCharacter:
+    @classmethod
+    def poll(cls, context):
+        view = context.scene.rewr_viewer
+        return view.mode == "CHARACTER" and _who(view) is not None
+
+
+class _ShowAs(_OnCharacter):
+    bl_label = "Show as"
+
+    def draw(self, context):
+        draw_looks(self.layout, context.scene.rewr_viewer)
+
+
+class _CharacterChanges(_OnCharacter):
+    bl_label = "What changed"
+
+    @classmethod
+    def poll(cls, context):
+        view = context.scene.rewr_viewer
+        return super().poll(context) and bool(view.character_first and _character_changes(view))
+
+    def draw(self, context):
+        draw_character_changes(self.layout, context.scene.rewr_viewer)
+
+
+class _Animations(_OnCharacter):
+    bl_label = "Animations"
+
+    def draw(self, context):
+        draw_animations(self.layout, context.scene.rewr_viewer, 20 if _in_viewer(context) else 10)
+
+
+class _Character(_OnCharacter):
+    bl_label = "Character"
+
+    def draw(self, context):
+        draw_character(self.layout, context.scene.rewr_viewer)
+
+
+class _CharacterRooms(_OnCharacter):
+    bl_label = "Its rooms"
+
+    def draw(self, context):
+        draw_character_rooms(self.layout, context.scene.rewr_viewer)
+
+
 class _Column:
     @classmethod
     def poll(cls, context):
@@ -2982,10 +4071,12 @@ def _column(side, *bodies, **more):
 PANELS = (*_sidebar("Viewer", _Room, _Areas, _Apart, _MapRoom, _Behind,
                     _Overlays, _Changes, _Elements, _Inspector, _Links, _Script),
           *_sidebar("Maps", _Maps),
-          *_column("left", _Room),
+          *_sidebar("Characters", _Characters, _ShowAs, _CharacterChanges, _Animations, _Character, _CharacterRooms),
+          *_column("left", _Room, _CharacterList),
           *_column("left", _Maps, bl_options={"DEFAULT_CLOSED"}),
           *_column("left", _Areas, _Apart, _Overlays, _Elements),
-          *_column("right", _MapRoom, _Behind, _Changes, _Inspector, _Links))
+          *_column("right", _MapRoom, _Behind, _Changes, _Inspector, _Links, _CharacterChanges, _Animations, _Character, _ShowAs,
+                   _CharacterRooms))
 
 
 def draw_map(layout, view):
@@ -3111,10 +4202,183 @@ def draw_maps(layout, view):
                 _room_buttons(body, view, units)
 
 
-def _room_buttons(layout, view, units):
+def _room_buttons(layout, view, units, build=""):
     grid = layout.grid_flow(row_major=True, columns=3, even_columns=True, align=True)
     for unit in units:
-        grid.operator("rewr_view.open", text=unit, depress=unit == view.open_unit).unit = unit
+        o = grid.operator("rewr_view.open", text=unit, depress=unit == view.open_unit)
+        o.unit, o.build = unit, build
+
+
+def draw_characters(layout, view, columns=3):
+    _ask("all")
+    row = layout.row(align=True)
+    row.prop(view, "character_search", text="", icon="VIEWZOOM", placeholder="Search name")
+    row.prop(view, "character_list", expand=True, icon_only=True)
+    cast, problem = _CASTS.get((_game_dir(), view.build), ({}, "Reading the characters..."))
+    try:
+        groups = _library("characters").groups(cast.values(), view.character_search)
+    except ViewError as e:
+        groups, problem = [], str(e)
+    if problem or not groups:
+        layout.label(text=problem or "No character has this name", icon="INFO")
+    for name, mine in groups:
+        if view.character_search.strip():       # what a person looks for is not behind another click
+            layout.label(text=name)
+            body = layout
+        else:
+            header, body = layout.panel("rewr_characters_" + name, default_closed=False)
+            header.label(text=name)
+            _right(header).label(text=str(len(mine)))
+        if body and view.character_list == "PORTRAITS":
+            grid = body.grid_flow(row_major=True, columns=columns, even_columns=True, align=True)
+            for who in mine:
+                cell = grid.column(align=True)
+                cell.box().template_icon(_face(who), scale=3.6)
+                _character_button(cell, view, who, view.build)
+            for _ in range(len(mine), columns):         # else one alone is as wide as the panel
+                grid.column()
+        elif body:
+            col = body.column(align=True)
+            for who in mine:
+                row = col.row(align=True)
+                row.label(text="", icon_value=_face(who))
+                _character_button(row, view, who, view.build)
+                count = row.row()
+                count.alignment, count.ui_units_x = "RIGHT", 1.8
+                count.label(text=str(who.clips))
+    if not problem:
+        draw_other_characters(layout, view, cast)
+
+
+def _character_button(layout, view, who, build):
+    on = (view.mode, view.character, view.character_build) == ("CHARACTER", who.name, build)
+    o = layout.operator("rewr_view.character", text=who.label, depress=on)
+    o.name, o.build = who.name, build
+
+
+def draw_other_characters(layout, view, cast):
+    """Those that this version does not have, with the versions that do. The last one of them opens."""
+    known = [(b, _CASTS.get((_game_dir(), b))) for b, *_ in _build_items(view, None)]
+    others = {}
+    for build, found in known:
+        for who in found[0].values() if found else ():
+            if who.name not in cast:
+                others.setdefault(who.name, []).insert(0, (build, who))
+    header, body = layout.panel("rewr_characters_others", default_closed=False)
+    header.label(text="Only in other versions")
+    if not body:
+        return
+    col = body.column(align=True)
+    for mine in sorted(others.values(), key=lambda m: m[0][1].label.lower()):
+        row = col.split(factor=0.42, align=True)
+        _character_button(row, view, mine[0][1], mine[0][0])
+        names = row.row()
+        names.enabled = False
+        names.label(text=", ".join(_short(b) for b, _ in mine))
+    if any(found is None for _, found in known):
+        col.label(text="Reading the other versions...", icon="INFO")
+    elif not others:
+        col.label(text="None")
+
+
+def draw_looks(layout, view):
+    row = layout.row(align=True)
+    row.prop(view, "look", expand=True)
+    layout.prop(view, "show_bones", toggle=True, icon="BONE_DATA")
+
+
+def draw_animations(layout, view, rows=10):
+    if len(view.clips) < 2:
+        layout.label(text="It has no animations", icon="INFO")
+        return
+    row = layout.row(align=True)
+    row.scale_y = 1.3
+    for to, icon in (("FIRST", "REW"), ("BACK", "PREV_KEYFRAME"), ("", ""), ("NEXT", "NEXT_KEYFRAME"), ("LAST", "FF")):
+        if to:
+            row.operator("rewr_view.key", text="", icon=icon).to = to
+        else:
+            on = _playing()
+            row.operator("rewr_view.play", text="Pause" if on else "Play", icon="PAUSE" if on else "PLAY", depress=on)
+    row = layout.row(align=True)
+    row.prop(view, "speed", slider=True)
+    row.prop(view, "repeat", toggle=True)
+    row.prop(view, "stay", toggle=True)
+    row = layout.row(align=True)
+    row.prop(view, "clip_search", text="", icon="VIEWZOOM", placeholder="Search animation")
+    if view.character_first:
+        row.prop(view, "only_changed", toggle=True)
+    layout.template_list("REWR_VIEW_UL_clips", "", view, "clips", view, "clip_row", rows=min(rows, len(view.clips)))
+
+
+def draw_character_changes(layout, view):
+    faces, pairs = _character_changes(view)
+    changes = [_clip_change(*pair) for pair in pairs]
+    count = {kind: changes.count(kind) for kind in ("same", *CHANGES, "")}
+    if not faces.any and count["same"] == len(pairs):
+        box, same = layout.box().column(align=True), _who(view).digest == _who(view, view.character_first).digest
+        box.label(text="The model and its animations are the same", icon="CHECKMARK")
+        box.label(text="Both versions have the same files" if same else "The files differ in what is not shown here", icon="BLANK1")
+    box = layout.box().column(align=True)
+    _face_rows(box, faces.same, faces.removed, faces.new)
+    if faces.same:
+        _count_row(box, "Same place, another texture", faces.painted, "TEXTURE")
+    bones = _both(faces.bones) + (", %d at another place" % faces.moved if faces.moved else "")
+    row = box.row()
+    row.label(text="Bones", icon="BONE_DATA")
+    _right(row).label(text=bones)
+    box = layout.box().column(align=True)
+    _count_row(box, "Same animations", count["same"], "BLANK1")
+    for kind, text in (("changed", "Changed"), ("removed", "Only in " + _short(view.character_first)),
+                       ("added", "Only in " + _short(view.character_build))):
+        _count_row(box, text, count[kind], CHANGES[kind][1])
+    if count[""]:
+        _count_row(box, "Damaged in both", count[""], "ERROR")
+
+
+def _both(values):
+    """A value of two versions: "21 to 24", or "24" if it is the same."""
+    return " to ".join(dict.fromkeys(map(str, values)))
+
+
+def draw_character(layout, view):
+    who, cast = _who(view), [(b, c) for b in _two(view) for c in [_who(view, b)] if b and c]
+    head = layout.row()
+    head.scale_y = 1.3
+    head.label(text=who.label + (" (%s)" % who.name if who.name != who.label.lower() else ""), icon_value=_face(who))
+    models = min(c.models for _, c in cast)
+    if models > 1:
+        row = layout.row(align=True)
+        for i in range(models):
+            b = row.operator("rewr_view.character", text="Model %d" % (i + 1), depress=view.model == i)
+            b.name, b.build, b.model = who.name, view.character_build, i
+    found = [m for m in (_known_model(view, b) for b, _ in cast) if m]
+    box = layout.box().column(align=True)
+    for name, values in (("Version", [_short(b) if len(cast) > 1 else _label(b) for b, _ in cast]),
+                         ("Faces", [len(m.faces) for m in found] or "-"),
+                         ("Bones", [len(m.parents) for m in found] or [c.bones for _, c in cast]),
+                         ("Animations", [_count_clips(b, c, len(cast) > 1) for b, c in cast])):
+        _value_row(box, name, _both(values))
+    for problem in dict.fromkeys(p for m in found for p in m.problems):
+        box.label(text=problem, icon="ERROR")
+
+
+def _count_clips(build, who, short):
+    named = sum(bool(c.names) for c in _CLIPS.get((_game_dir(), build, who.name), ()))
+    return "%d, %d of them with a name" % (who.clips, named) if named and not short else who.clips
+
+
+def draw_character_rooms(layout, view):
+    rooms = _who(view).rooms
+    if not rooms:
+        layout.label(text="No room names it: the game always has it")
+        return
+    layout.label(text="In %d room%s" % (len(rooms), "s"[:len(rooms) != 1]))
+    _room_buttons(layout, view, rooms[:FIRST_ROOMS], view.character_build)
+    if len(rooms) > FIRST_ROOMS:
+        header, body = layout.panel("rewr_character_rooms", default_closed=True)
+        header.label(text="%d more" % (len(rooms) - FIRST_ROOMS))
+        if body:
+            _room_buttons(body, view, rooms[FIRST_ROOMS:], view.character_build)
 
 
 def _button(layout, what, value, text, on):
@@ -3128,12 +4392,13 @@ class REWR_VIEW_MT_first(bpy.types.Menu):
 
     def draw(self, context):
         view = context.scene.rewr_viewer
-        for v in view.versions.split():
+        now = _two(view)[self.what == "second"]
+        for v in _versions_on_show(view).split():
             name = v.strip("-=")
             row = self.layout.row()
             row.enabled = not v.startswith("-")
             o = row.operator("rewr_view.show", text=_short(name) + " =" * v.endswith("="),
-                             icon="CHECKMARK" if name == getattr(view, self.what) else "BLANK1")
+                             icon="CHECKMARK" if name == now else "BLANK1")
             o.what, o.value = self.what, name
 
 
@@ -3146,22 +4411,24 @@ class REWR_VIEW_MT_second(bpy.types.Menu):
 def _bar(self, context):
     """In the bar above the 3D view, when a room is open."""
     view = context.scene.rewr_viewer
-    if not view.open_unit and view.mode != "MAP" or _side(context.area) == "second":
+    if not view.open_unit and view.mode not in ("MAP", "CHARACTER") or _side(context.area) == "second":
         return
     layout = self.layout
     row = layout.row(align=True)
+    two = view.mode == "CHARACTER" and bool(view.character_first)
     for mode, text in (("LEVEL", "Level"), ("COMPARE", "Compare"), ("MAP", "Map")):
-        _button(row, "mode", mode, text, view.mode == mode)
-    if view.mode != "COMPARE":
+        _button(row, "mode", mode, text, view.mode == mode or two and mode == "COMPARE")
+    row.operator("rewr_view.character", depress=view.mode == "CHARACTER" and not two)
+    if view.mode == "CHARACTER":
+        _character_bar(layout, view)
+    elif view.mode != "COMPARE":
         row = layout.row(align=True)
-        for v in view.versions.split() if view.mode == "LEVEL" else _versions_to_show(context):
+        for v in _versions_on_show(view).split():
             name, one = v.strip("-="), row.row(align=True)
             one.enabled = not v.startswith("-")
             _button(one, "open_build", name, _short(name) + " =" * v.endswith("="), view.open_build == name)
     else:
-        row = layout.row(align=True)
-        row.menu("REWR_VIEW_MT_first", text="From: " + _short(view.first), icon="DOWNARROW_HLT")
-        row.menu("REWR_VIEW_MT_second", text="To: " + _short(view.second), icon="DOWNARROW_HLT")
+        _from_and_to(layout, view)
         row = layout.row(align=True)
         for value, text in VIEWS.items():
             _button(row, "compare_view", value, text, view.compare_view == value)
@@ -3169,19 +4436,43 @@ def _bar(self, context):
             row = layout.row(align=True)
             for side in ("first", "second"):
                 _button(row, "shown", side, _short(getattr(view, side)), view.shown == side)
-    layout.row(align=True).prop(view, "realm", expand=True)
+    if view.mode != "CHARACTER":
+        layout.row(align=True).prop(view, "realm", expand=True)
     row = layout.row(align=True)
     row.prop(view, "above", toggle=True)
     row.operator("rewr_view.picture", text="", icon="IMAGE_DATA")
 
 
-CLASSES = (RewraithedRow, RewraithedLine, RewraithedView, RewraithedViewPreferences,
+def _from_and_to(layout, view):
+    row = layout.row(align=True)
+    for name, text, build in zip(("first", "second"), ("From: ", "To: "), _two(view)):
+        row.menu("REWR_VIEW_MT_" + name, text=text + _short(build), icon="DOWNARROW_HLT")
+
+
+def _character_bar(layout, view):
+    """The versions that have the character, and its looks. A version whose list is not read yet is off until then."""
+    _ask("all")
+    if view.character_first:
+        _from_and_to(layout, view)
+    row = layout.row(align=True)
+    for build, who, same in _character_versions(view) if not view.character_first else ():
+        one = row.row(align=True)
+        one.enabled = who is not None
+        o = one.operator("rewr_view.character", text=_short(build) + " =" * same, depress=view.character_build == build)
+        o.name, o.build = view.character, build
+    layout.row(align=True).prop(view, "look", expand=True)
+    layout.prop(view, "show_bones", toggle=True, icon="BONE_DATA")
+
+
+CLASSES = (RewraithedRow, RewraithedLine, RewraithedClip, RewraithedView, RewraithedViewPreferences,
            REWR_VIEW_OT_window, REWR_VIEW_OT_open,
-           REWR_VIEW_OT_neighbours, REWR_VIEW_OT_reload, REWR_VIEW_OT_show, REWR_VIEW_OT_step, REWR_VIEW_OT_select,
+           REWR_VIEW_OT_neighbours, REWR_VIEW_OT_reload, REWR_VIEW_OT_show, REWR_VIEW_OT_step, REWR_VIEW_OT_character,
+           REWR_VIEW_OT_clip, REWR_VIEW_OT_play, REWR_VIEW_OT_key, REWR_VIEW_OT_select,
            REWR_VIEW_OT_pick, REWR_VIEW_OT_go, REWR_VIEW_OT_map, REWR_VIEW_OT_stop, REWR_VIEW_OT_load_rest,
            REWR_VIEW_OT_close_map, REWR_VIEW_OT_area, REWR_VIEW_OT_map_room, REWR_VIEW_OT_picture, REWR_VIEW_MT_first,
-           REWR_VIEW_MT_second, REWR_VIEW_UL_elements, REWR_VIEW_UL_script, *PANELS)
-HANDLERS = (("undo_post", _after_undo), ("redo_post", _after_undo), ("load_post", _after_load))
+           REWR_VIEW_MT_second, REWR_VIEW_UL_elements, REWR_VIEW_UL_script, REWR_VIEW_UL_clips, *PANELS)
+HANDLERS = (("undo_post", _after_undo), ("redo_post", _after_undo), ("load_post", _after_load),
+            ("frame_change_pre", _on_frame), ("animation_playback_pre", _on_play), ("animation_playback_post", _on_play))
 _ADDED = {}         # what else Blender has from this add-on: its keys and its drawing in the 3D view
 
 
@@ -3215,10 +4506,12 @@ def _start():
 
 
 def unregister():
-    for timer in (_read_maps, _start, _map_step):
+    for timer in (_read_maps, _start, _map_step, _cast_step, _stop_at_the_end):
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)
     _end_map()
+    for scene in bpy.data.scenes:
+        _end_clip(scene)
     if _CAMERAS:
         _above_update(SimpleNamespace(above=False), None)
     _remove_workspaces()
@@ -3227,8 +4520,9 @@ def unregister():
         km.keymap_items.remove(item)
     for handler in _ADDED.pop("draw"):
         bpy.types.SpaceView3D.draw_handler_remove(handler, "WINDOW")
-    if _DOTS:
-        bpy.utils.previews.remove(_DOTS.pop("all"))
+    for pictures in (_DOTS, _FACES):
+        if pictures:
+            bpy.utils.previews.remove(pictures.pop("all"))
     for name, f in HANDLERS:
         getattr(bpy.app.handlers, name).remove(f)
     bpy.types.VIEW3D_HT_tool_header.remove(_bar)

@@ -20,9 +20,10 @@ from textures import CRM_HEADER, VRAM_H, VRAM_W
 PAGE = 256
 
 
-def video_memory(level, crm):
-    """textures.build_vram as an array: 512 rows of 1024 halfwords."""
-    x, y, w, h = level.drm.unpack("hhhh", 0x9C)
+def video_memory(block, crm):
+    """textures.build_vram as an array: 512 rows of 1024 halfwords. `block`: the place (x, y) and the size of the texels
+    of a room, or of an object."""
+    x, y, w, h = block
     texels = crm[CRM_HEADER:]
     data = np.frombuffer(texels[:len(texels) // 2 * 2], "<u2")
     rows = min(h, len(data) // w) if w > 0 else 0
@@ -57,9 +58,9 @@ def page(vram, tpage, clut, box=(0, 0, PAGE, PAGE)):
     return _colours(palette[index])
 
 
-def from_memory(level, crm):
-    """Texels of a room with its textures in a .crm."""
-    return functools.partial(page, video_memory(level, crm))
+def from_memory(block, crm):
+    """Texels of a room or an object with its textures in a .crm."""
+    return functools.partial(page, video_memory(block, crm))
 
 
 def from_pages(pages):

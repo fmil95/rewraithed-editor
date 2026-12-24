@@ -83,7 +83,8 @@ def from_files(unit, build, drm, crm=None, pages=None, unit_name=None, elements=
     try:
         source = layouts.read(drm, crm)
         level = lvl.parse_level(source.data)
-        texels = atl.from_pages(pages) if pages else atl.from_memory(level, crm) if crm is not None else None
+        block = level.drm.unpack("4h", layouts.BLOCK)
+        texels = atl.from_pages(pages) if pages else atl.from_memory(block, crm) if crm is not None else None
         return _room(unit, build, level, source, texels, unit_name, elements)
     except elem.BROKEN + (TypeError, RecursionError) as e:     # TypeError: a pointer that must be there is NULL
         raise RoomError("%s (%s) cannot be read: %s" % (unit, build, e)) from e

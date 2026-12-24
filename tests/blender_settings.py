@@ -146,14 +146,14 @@ def test_a_library_of_another_version():
     for name, text in (("older", "VERSION = (0, 1, 0)"), ("oldest", "")):       # the first ones did not have it
         settings(root, copy_of_the_editor(name, (now, text)))
         says, _, icon = viewer._found()[0]
-        assert icon == "ERROR" and "0.3.0" in says and name in says, says
+        assert icon == "ERROR" and "%d.%d.%d" % viewer.bl_info["version"] in says and name in says, says
         viewer._read_maps()
-        assert "0.3.0" in viewer._maps(bpy.context.scene.rewr_viewer)[1]
+        assert "%d.%d.%d" % viewer.bl_info["version"] in viewer._maps(bpy.context.scene.rewr_viewer)[1]
         try:
             bpy.ops.rewr_view.map()
             raise AssertionError("a map from a library of another version")
         except RuntimeError as e:
-            assert "0.3.0" in str(e), e
+            assert "%d.%d.%d" % viewer.bl_info["version"] in str(e), e
     settings(root, EDITOR)
     assert viewer._found()[0] == ("Retail", os.path.join("disc", "game.bin"), "CHECKMARK"), viewer._found()
 

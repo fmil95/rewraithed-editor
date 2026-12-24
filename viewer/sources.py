@@ -129,9 +129,18 @@ class Build:
 
     def _archive_levels(self):
         """[(unit, its number)] of the archive. Reads the head of each level, once."""
-        if self._levels is None:
-            self._levels = [(u, number) for u, _, number in _levels(self.archive)] if self.archive is not None else []
+        for _ in self.steps():
+            pass
         return self._levels
+
+    def steps(self):
+        """The slow part of the first units(), one level for each step. For the viewer: a window must not wait."""
+        if self._levels is None:
+            found = []
+            for unit, _, number in _levels(self.archive) if self.archive is not None else ():
+                found.append((unit, number))
+                yield
+            self._levels = found
 
     def unit_name(self, number):
         """The room with this number, or None. A script names a room of another area by its number only.

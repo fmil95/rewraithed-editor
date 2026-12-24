@@ -67,13 +67,13 @@ def _rows(a):
     return a.view([("", a.dtype)] * a.shape[1]).ravel()
 
 
-def _keys(corners):
+def face_keys(corners):
     """One value for each face, whatever corner it starts with."""
     x, y, z = np.moveaxis(corners + SPAN // 2, -1, 0)
     return _rows(np.sort((x * SPAN + y) * SPAN + z, 1))
 
 
-def _common(a, b):
+def in_both(a, b):
     """Masks over two lists of values: those that the other list has too. A value that is there n times needs n others."""
     both, number = np.unique(np.concatenate([a, b]), return_inverse=True)
     out = []
@@ -109,10 +109,10 @@ def _moves(a, b):
 def offset(first, second):
     """The Offset between two rooms: the move that most equal faces have. No move wins when it is as good."""
     a, b = _corners(first, "material"), _corners(second, "material")
-    best, keys = Offset(np.zeros(3, int), 0), _keys(b)
+    best, keys = Offset(np.zeros(3, int), 0), face_keys(b)
     if len(a) and len(b):
         for move in [np.zeros(3, int)] + _moves(a, b):
-            common = int(_common(_keys(a + move), keys)[0].sum())
+            common = int(in_both(face_keys(a + move), keys)[0].sum())
             if common > best.common and (common >= LEAST or not move.any()):
                 best = Offset(move.astype(int), common)
     return best
@@ -121,7 +121,7 @@ def offset(first, second):
 def faces(first, second, move, realm="material"):
     """The Faces of two rooms, the first one moved by `move`."""
     ma, mb = _compared(first), _compared(second)
-    same_a, same_b = _common(_keys(_corners(first, realm) + move), _keys(_corners(second, realm)))
+    same_a, same_b = in_both(face_keys(_corners(first, realm) + move), face_keys(_corners(second, realm)))
     gone, new, kept = np.zeros(len(ma), bool), np.zeros(len(mb), bool), np.zeros(len(mb), bool)
     gone[ma], new[mb], kept[mb] = ~same_a, ~same_b, same_b
     return Faces(move, int(same_b.sum()), gone, new, kept)

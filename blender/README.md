@@ -56,11 +56,11 @@ Rewraithed Editor starts in the viewer's own window. In your own Blender, press 
 
 | where | what |
 |---|---|
-| left | the room, **Maps**, **Overlays** and **Elements** |
-| middle | the 3D view, and below it the script |
-| right | **Inspector** and **Linked to**. In Compare also **What changed** |
+| left | the room, **Maps**, **Overlays** and **Elements**, or the **Characters** |
+| middle | the 3D view, and below it the script, or the timeline of a character |
+| right | **Inspector** and **Linked to**. In Compare also **What changed**, for a character its **Animations** |
 
-You do not have to use it: the sidebar's tabs **Viewer** and **Maps** have the same.
+You do not have to use it: the sidebar's tabs **Viewer**, **Maps** and **Characters** have the same.
 
 1. Open **Maps**.
 2. Pick a version of the game at the top.
@@ -135,6 +135,42 @@ Set **From** to **Apr 99** and **To** to **Jul 99**. Then pick a view:
 **What changed** lists everything that is new, gone, moved or different. Click one to go there. A script shows
 its old lines with `-` and its new ones with `+`, also below the 3D view when you click it. A kind that you hid in
 **Overlays** is not in the list.
+
+**Look at the characters.** Press **Characters** in the bar, or open the tab **Characters** in the sidebar. It has Raziel,
+Kain, the vampires, bosses, humans and spirits of the version that you pick at the top.
+
+* **Click one** to see its model. The two buttons beside the search box switch between portraits and a list. The number
+  in the list is how many animations it has.
+* **Only in other versions** has those that this version lacks, for example Turel. A click opens the version that has it.
+* The bar switches the version, and so do **Page Up** and **Page Down**. The camera stays where it is.
+* **Textured**, **Untextured** and **Wireframe** change how the model looks. **Bones** draws its bones over it.
+* **Model 1**, **Model 2**: some have more than one model.
+* **Its rooms** has every room that loads it. Click one to open it.
+* From a room: click an enemy, then **Show Character** in the **Inspector**. **Level** brings you back to the same place.
+
+A character without a common name has the game's own one, like *mraziel*.
+
+**Play its animations.** The panel **Animations** has all of them, with their length. A click plays one.
+
+* **Play**, one key back or forward, and the first and the last key. **Repeat**, **Speed**, and **Stay in Place**: turn that
+  off, and the character walks away as far as the animation takes it.
+* The time is Blender's own: its play button, its timeline and its keys work too. There is a mark for each key of the
+  animation. In *Viewer Layout* the timeline is below the 3D view, in place of the script.
+* The enemies' animations have names, like *Walk* or *Attack 2*: the game's data tells when its code plays them. Raziel's are
+  only in the code, so they have numbers. *Walk, arms* is for the arms alone.
+* **No Animation** at the top of the list is the model with all bones straight.
+* Another version of the character goes on with the same animation. A grey one is damaged in that version: hold the mouse
+  over it to see why.
+* Your scene keeps its own time. Its frame and its preview range come back when you leave the character.
+
+**Compare two versions of a character.** With a character on show, press **Compare** in the bar. It opens two views with one
+camera, and **From** and **To** pick the versions. For the room, press **Level** first, then **Compare**.
+
+* Both play the same animation at the same time. The shorter one waits at its last key.
+* **What changed** counts the faces, textures, bones and animations that are not the same.
+* In the list, a pencil is a changed animation, a minus is only in **From**, and a plus is only in **To**. **Only Changed**
+  hides those that are the same.
+* A click on another character keeps both versions, if both have it. **Characters** in the bar goes back to one version.
 
 ## The level editor
 

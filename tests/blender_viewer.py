@@ -1,6 +1,7 @@
 """The viewer add-on in a Blender without a window, on invented rooms.
 
     blender -b --factory-startup -P editor/tests/blender_viewer.py
+    blender -b --factory-startup -P editor/tests/blender_viewer.py -- rooms         # or characters, or animations: only this part
 """
 
 import importlib.util
@@ -11,6 +12,7 @@ import tempfile
 import time
 import traceback
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import bpy
 import numpy as np
@@ -1477,9 +1479,838 @@ def test_the_parts_of_a_picture():
     assert (at(100, 50), at(300, 100), at(200, 75)) == ((-1, -1), (1, 1), (0, 0))
 
 
+# --- characters: with a game folder of their own, so this half also runs alone ---
+
+CAST = os.path.join(GAME.name, "cast")
+
+
+def add_files(folder, name, **files):
+    os.makedirs(os.path.join(CAST, *folder), exist_ok=True)
+    for ext, data in files.items():
+        with open(os.path.join(CAST, *folder, name + "." + ext), "wb") as f:
+            f.write(data)
+
+
+# Of the morlock: its stance, its walk, an attack, a damaged one, and one without a name. In July the first two are the other way round
+STANCE, HIT, NAMELESS = (100, 1, [[(1, 0, "same", 512)]]), (200, 2, [[(2, 1, "raw", 0, 900)]]), (100, 2, [[(1, 2, "raw", 0, 300)]])
+MOVES = [STANCE, rooms.WAVE, HIT, (100, 2, [[(1, 0, "raw", 0xA000, 1)]]), NAMELESS]
+JULY = {"moves": [rooms.WAVE, STANCE, HIT], "plays": {**rooms.PLAYS, "rows": [(1, 1), (0, 0), (2, -1)]}}
+# In April the walk is another one, and longer. Its number 3 is a good one, and number 4 is not there. One face has another texture, and one is
+# at another place
+APRIL = {**JULY, "moves": [(200, 4, [[(0, 7, "raw", 0, -9, -9, -9), (1, 0, "raw", 0, 99, 200, 700)]]), STANCE, HIT, (100, 3, [[(2, 0, "raw", 0, 500, 900)]])],
+         "bodies": [[(0, 1, 2, 1), *rooms.BODY[1:-1], (0, 3, 6, 4)], rooms.BODY[:3]]}
+
+
+def cast_game():
+    """The Lost Levels with five characters, and two prototypes. The ronin there has one model, not two."""
+    global view
+    lost, old, older = ("lost",), ("proto", "1999-07-14", "areas"), ("proto", "1999-04-14", "areas")
+    doors = {"test1": dict(to="test2,4"), "test2": dict(door=4, to="test1,3", at=(500, -20, 6))}
+    for where, unit, names in ((lost, "test1", ["ronin", "lamp", "morlock"]), (lost, "test2", ["ronin"]), (old, "test1", ["ghoul", "ronin", "morlock"]),
+                               (older, "test1", ["ronin", "morlock"])):
+        add_files((*where, "kain2", "area", "test", "bin"), unit, drm=rooms.drm(unit, objects=names, **doors[unit]), crm=rooms.crm())
+    for where, name, more in ((lost, "ronin", {}), (lost, "lamp", dict(moves=[rooms.WAVE], plays=rooms.PLAYS)), (lost, "raziel", dict(mark=rooms.RAZIEL, bodies=[rooms.BODY])),
+                              (lost, "morlock", dict(moves=MOVES, plays=rooms.PLAYS)), (old, "morlock", JULY), (old, "ghoul", {}), (old, "ronin", dict(bodies=[rooms.BODY], clips=9)),
+                              (older, "ronin", dict(bodies=[rooms.BODY], clips=8)), (older, "morlock", APRIL)):
+        add_files((*where, "kain2", "object", name), name, drm=rooms.character(**more), crm=rooms.crm())
+    for where in (lost, old, older):
+        add_files(where, "index", txt=b"")
+    os.environ["REWRAITHED_GAME"] = CAST
+    addon._clear()
+    addon._forget()
+    use_helper(False)
+    view = bpy.context.scene.rewr_viewer
+    view.build, view.realm, view.open_unit, view.mode = "lost", "MATERIAL", "", "LEVEL"
+
+
+def character(*, name="", **kw):
+    result = bpy.ops.rewr_view.character(name=name, **kw)
+    bpy.ops.ed.undo_push(message="Character " + name)
+    return result
+
+
+def on_view():
+    """What the state says, and the one object that is there."""
+    objects = addon._objects()
+    assert [o[addon.MARK] for o in objects if o[addon.MARK] != "map"] == ["character"], objects
+    o = addon._objects("character")[0]
+    assert (o["rewr_unit"], o["rewr_build"]) == (view.character, view.character_build), addon._about(o)
+    return view.mode, view.character, view.character_build, view.model
+
+
+def drawn(draw, *a):
+    """The texts of a panel's function."""
+    texts = []
+
+    class Layout:
+        def __getattr__(self, name):
+            def f(*a, **kw):
+                texts.extend(str(kw[k]) for k in ("text",) if kw.get(k))
+                return Layout()
+            return f
+    draw(Layout(), *a)
+    return texts
+
+
+def test_a_character():
+    cast_game()
+    open_room("test1")
+    before = camera()
+    assert character(name="ronin", build="lost") == {"FINISHED"}
+    assert on_view() == ("CHARACTER", "ronin", "lost", 0) and view.open_unit == "test1"
+    model = addon._model("lost", "ronin", 0)
+    o = addon._objects("character")[0]
+    assert (places(o) == model.rest()[0]).all() and not o.data.validate()
+    uv = np.zeros(2 * len(o.data.loops), "f")
+    o.data.uv_layers["UV"].data.foreach_get("uv", uv)
+    assert np.allclose(uv.reshape(-1, 3, 2), model.uv)
+    colours = np.zeros(4 * len(o.data.loops), "f")
+    o.data.color_attributes["Col"].data.foreach_get("color_srgb", colours)
+    assert (np.round(colours.reshape(-1, 3, 4)[:, :, :3] * 255) == model.colours[:, None]).all()
+    im = bpy.data.images["ronin (lost)"]
+    assert tuple(im.size) == model.image.shape[1::-1]
+    assert camera() != before
+    assert np.allclose(addon._box_on_show(), [f(0) * addon.SCALE for f in (points("character").min, points("character").max)])
+    assert addon._character_label(view) == "Dumahim"
+
+
+def test_the_way_back_to_the_room():
+    show("mode", "LEVEL")
+    assert view.mode == "LEVEL" and shown() and not addon._objects("character")
+    view.build = "lost"
+    select("test1/object:77")                                   # a "lamp", that is a character here
+    addon._cast("lost")
+    assert "Show Character" in drawn(addon.draw_inspector, view)
+    space().region_3d.view_distance = 77
+    space().region_3d.view_location = 1, 2, 3
+    was = camera()
+    character(name="ronin", build="lost")
+    assert camera() != was
+    character(name="raziel", build="lost")                      # the camera of the room is that of before both
+    show("mode", "LEVEL")
+    assert np.allclose(camera()[0], was[0]) and np.allclose(camera()[1:], was[1:]), (camera(), was)
+    assert picked()[2] == "object:77", "the way back loses what was selected"
+    show("mode", "COMPARE")
+    assert view.mode == "COMPARE" and {view.first, view.second} == {"lost", "1999-07-14"}, (view.first, view.second)
+    show("mode", "LEVEL")
+    character(name="ronin", build="lost")
+    show("mode", "MAP")
+    load_map()
+    assert view.mode == "MAP" and not addon._objects("character") and on_map()
+    character(name="ronin", build="lost")
+    assert bpy.data.collections["Rewraithed map"].hide_viewport, "the map is in the way"
+    bpy.ops.rewr_view.open(unit="test2", build="lost")
+    assert (view.mode, view.open_unit) == ("LEVEL", "test2")
+    bpy.ops.rewr_view.close_map()
+
+
+def test_which_character_comes_first():
+    view.character = ""
+    view.build = "lost"
+    bpy.ops.rewr_view.character()                               # the button of the bar
+    assert on_view() == ("CHARACTER", "raziel", "lost", 0)
+    show("mode", "LEVEL")
+    character(name="ronin", build="lost", model=1)
+    show("mode", "LEVEL")
+    view.build = "1999-07-14"
+    bpy.ops.rewr_view.character()                               # the one from before, as it was
+    assert on_view() == ("CHARACTER", "ronin", "lost", 1) and view.build == "lost"
+
+
+def test_the_models_and_the_versions():
+    character(name="ronin", build="lost", model=1)
+    assert len(addon._objects("character")[0].data.polygons) == 3
+    space().region_3d.view_distance = 33
+    far = camera()
+    bpy.ops.rewr_view.step(by=-1)                                # that version has one model only
+    assert on_view() == ("CHARACTER", "ronin", "1999-07-14", 0) and view.build == "1999-07-14"
+    assert camera() == far, "the camera moves from one version to another"
+    for by, build in ((-1, "1999-04-14"), (1, "1999-07-14"), (1, "lost"), (1, "1999-04-14"), (-1, "lost"), (-1, "1999-07-14")):
+        bpy.ops.rewr_view.step(by=by)
+        assert on_view()[2] == build, (by, build, view.character_build)
+    character(name="ghoul", build="1999-07-14")
+    assert bpy.ops.rewr_view.step(by=1) == {"CANCELLED"}        # no other version has it
+    assert on_view() == ("CHARACTER", "ghoul", "1999-07-14", 0)
+    states = {b: (who is not None, same) for b, who, same in addon._character_versions(view)}
+    assert (states["lost"], states["1999-07-14"]) == ((False, False), (True, False)), states
+    character(name="ronin", build="1999-07-14")
+    character(name="ronin", model=7)
+    assert on_view()[3] == 0
+
+
+def test_a_character_that_is_not_there():
+    character(name="ronin", build="lost")
+    for bad, text in ((dict(name="nobody", build="lost"), "has no nobody"), (dict(name="ronin", build="1998-01-01"), "1998-01-01")):
+        assert text in refused(character, **bad)
+        assert on_view() == ("CHARACTER", "ronin", "lost", 0)
+
+
+def slots():
+    me = addon._objects("character")[0].data
+    return {me.materials[p.material_index].name.split(" (")[0] for p in me.polygons}
+
+
+def test_the_looks():
+    character(name="ronin", build="lost")
+    assert slots() == {"ronin"}
+    settings = space().shading.type, space().overlay.show_wireframes
+    for look, name in (("WIREFRAME", "Rewraithed wireframe"), ("UNTEXTURED", "Rewraithed untextured")):
+        view.look = look
+        assert slots() == {name}, slots()
+    character(name="raziel", build="lost")
+    assert slots() == {"Rewraithed untextured"}, "another character has another look"
+    view.look = "TEXTURED"
+    assert slots() == {"raziel"} and settings == (space().shading.type, space().overlay.show_wireframes)
+    moved, own = [], addon._set_realm
+    addon._set_realm = moved.append
+    view.realm = "SPECTRAL"                                     # it is the room's
+    view.realm = "MATERIAL"
+    addon._set_realm = own
+    assert not moved
+
+
+def test_a_saved_file_with_a_character():
+    character(name="ronin", build="lost", model=1)
+    view.look = "WIREFRAME"
+    path = os.path.join(GAME.name, "character.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    addon._forget()
+    bpy.ops.wm.open_mainfile(filepath=path)
+    scene_view()
+    assert on_view() == ("CHARACTER", "ronin", "lost", 1) and slots() == {"Rewraithed wireframe"}
+    view.look = "TEXTURED"
+    assert slots() == {"ronin"}, "the file does not have the texture"
+    addon._read_again()
+    assert (addon._game_dir(), "lost", "ronin", 1) in addon._MODELS, "nothing to draw the bones from"
+    os.remove(path)
+
+
+def test_nothing_of_a_character_is_left_over():
+    show("mode", "LEVEL") if view.open_unit else open_room("test1")
+    count = lambda: [len(getattr(bpy.data, k)) for k in ("objects", "meshes", "materials", "images")]     # noqa: E731
+    before = count()
+    for name in ("ronin", "raziel", "ronin"):
+        character(name=name, build="lost")
+        assert len(addon._objects("character")) == 1
+    show("mode", "LEVEL")
+    assert count() == before, (count(), before)
+
+
+def test_what_the_timer_reads():
+    """Without a window there is no timer: its steps, one by one."""
+    character(name="ronin", build="lost")
+    addon._forget()
+    addon._WANTED.clear()
+    view.build = "1999-07-14"
+    addon._ask()                                                # the inspector: only the version of the room
+    assert addon._missing(view) == (addon._subject(view)[0], None), addon._missing(view)
+    addon._ask("all")
+    order = []
+    while addon._missing(view):
+        build, who = addon._missing(view)
+        order += [(build, who and who.name)] if (build, who and who.name) not in order else []
+        addon._add_face(build, who) if who else addon._find_part((CAST, build))
+    assert order[:2] == [("1999-07-14", None), ("lost", None)], order
+    faces = addon._faces()
+    cast = addon._cast("lost")
+    assert {c.digest for c in cast.values()} <= set(faces)
+    assert addon._cast_step() is None and not addon._WANTED
+    pixels = np.array(faces[cast["ronin"].digest].image_pixels_float).reshape(96, 96, 4)
+    want = addon._library("portrait").draw(addon._model("lost", "ronin", 0).rest()[0], addon._model("lost", "ronin", 0))
+    assert np.allclose(pixels[::-1], want / 255, atol=0.01) and want.any(), "the portrait is not the one of the library"
+
+
+def test_a_portrait_that_cannot_be_made():
+    who = addon._library("characters").Character("nobody", (), 1, 3, 0, "none")
+    addon._add_face("lost", who)
+    assert not np.array(addon._faces()["none"].image_pixels_float).any()
+
+
+def test_a_version_whose_list_cannot_be_read():
+    try:
+        addon._cast("nothing")
+        raise AssertionError("no error")
+    except addon.ViewError as e:
+        assert "nothing" in str(e)
+    del addon._CASTS[CAST, "nothing"]
+
+
+def test_the_panels_of_a_character():
+    context = false_context(bpy.context.workspace)
+    bpy.context.workspace[addon.MARK] = True
+    names = lambda: [p.bl_label for p in addon.PANELS if p.bl_space_type == "PROPERTIES" and p.poll(context)]       # noqa: E731
+    character(name="ronin", build="lost")
+    assert names() == ["Rewraithed Viewer", "Characters", "Maps", "Animations", "Character", "Show as", "Its rooms"], names()
+    assert script() == "The scripts belong to the rooms: Level goes back to them", script()
+    show("mode", "LEVEL")
+    assert "Characters" not in names() and "Elements" in names(), names()
+
+
+def two():
+    """The two versions on show, each with its side."""
+    assert view.mode == "CHARACTER" and {o["rewr_unit"] for o in addon._objects()} == {view.character}, addon._objects()
+    return [(o["rewr_build"], o["rewr_side"]) for o in addon._objects("character")]
+
+
+def test_two_versions_of_a_character():
+    open_room("test1")
+    show("mode", "COMPARE")
+    show("first", "1999-04-14")
+    room = view.first, view.second
+    show("mode", "LEVEL")
+    character(name="morlock", build="lost", model=1)
+    space().region_3d.view_distance = 33
+    far = camera()
+    show("mode", "COMPARE")                                     # the one on show, not the room
+    assert two() == [("1999-07-14", "first"), ("lost", "second")] and addon._side_by_side(view), two()
+    assert view.model == 1 and [len(o.data.polygons) for o in addon._objects("character")] == [3, 3]
+    assert camera() == far, "the camera moves"
+    assert bpy.ops.rewr_view.step(by=1) == {"CANCELLED"} and len(two()) == 2
+    show("first", "1999-04-14")
+    assert two() == [("1999-04-14", "first"), ("lost", "second")]
+    show("second", "1999-04-14")                                # the same one twice: they change places
+    assert two() == [("lost", "first"), ("1999-04-14", "second")] and view.build == "1999-04-14"
+    assert "There is no first" in refused(show, "first", "1998-01-01")
+    show("second", "1999-07-14")
+    assert two() == [("lost", "first"), ("1999-07-14", "second")]
+    character(name="ronin", build="1999-07-14", model=0)        # a click in the list keeps both versions
+    assert two() == [("lost", "first"), ("1999-07-14", "second")] and camera() != far
+    assert bpy.ops.rewr_view.character(name="ronin", build="lost") == {"FINISHED"}     # the menu has the left one now
+    assert two() == [("1999-07-14", "first"), ("lost", "second")]
+    character(name="ronin", model=1, build="lost")              # July's has one model
+    assert view.model == 0 and len(two()) == 2
+    character(name="raziel", build="lost")                      # only the Lost Levels have him
+    assert two() == [("lost", "")] and not view.character_first and not addon._side_by_side(view)
+    assert "Only one version of Raziel is here" in refused(show, "mode", "COMPARE") and two() == [("lost", "")]
+    character(name="ronin", build="lost")
+    show("mode", "COMPARE")
+    bpy.ops.rewr_view.character()                               # the button in the bar
+    assert two() == [("lost", "")]
+    show("mode", "COMPARE")
+    show("mode", "LEVEL")
+    assert not addon._objects("character") and not addon._side_by_side(view)
+    character(name="ronin", build="lost")
+    assert two() == [("lost", "")], "from the room it is one version"
+    show("mode", "LEVEL")
+    show("mode", "COMPARE")
+    assert (view.first, view.second) == room, "the room lost its versions"
+    show("mode", "LEVEL")
+
+
+def test_the_versions_in_the_menus():
+    character(name="ghoul", build="1999-07-14")
+    assert addon._versions_on_show(view) == "-1999-04-14 1999-07-14 -lost", addon._versions_on_show(view)
+    character(name="morlock", build="lost")
+    addon._CASTS.clear()                                        # the timer did not come to the others yet
+    assert addon._versions_on_show(view) == "-1999-04-14 -1999-07-14 -lost"
+    show("mode", "COMPARE")
+    assert addon._versions_on_show(view) == "1999-04-14 1999-07-14 lost" and addon._two(view) == ("1999-07-14", "lost")
+    whole, addon._character_versions = addon._character_versions, lambda view: [("a", 1, False), ("b", 1, True), ("c", None, False)]
+    assert addon._versions_on_show(view) == "a b= -c"
+    addon._character_versions = whole
+    show("mode", "LEVEL")
+    assert addon._versions_on_show(view) == view.versions and addon._two(view) == (view.first, view.second)
+
+
+def test_what_each_view_shows():
+    """The areas are not real ones here: view.py does that."""
+    character(name="morlock", build="lost")
+    left, right = SimpleNamespace(as_pointer=lambda: 1), SimpleNamespace(as_pointer=lambda: 2)
+    addon._SIDE["screen"] = 1, 2
+    try:
+        assert [addon._build_in(view, a) for a in (left, right, None)] == ["lost"] * 3
+        show("mode", "COMPARE")
+        assert [addon._build_in(view, a) for a in (left, right, None)] == ["1999-07-14", "lost", "lost"]
+    finally:
+        del addon._SIDE["screen"]
+
+
+def test_read_the_files_of_a_character_again():
+    view.open_unit = ""
+    character(name="morlock", build="lost")
+    show("mode", "COMPARE")
+    for o in addon._objects("character"):
+        o["old"] = True
+    bpy.ops.rewr_view.reload()
+    assert len(two()) == 2 and (CAST, "lost", "morlock", 0) in addon._MODELS and addon._character_changes(view)
+    assert not any("old" in o for o in addon._objects("character")), "the files can be other ones, and it shows the old mesh"
+    open_room("test1")
+
+
+def test_a_character_without_a_room():
+    view.open_unit = ""
+    character(name="ronin", build="lost")
+    assert "Open a room first" in refused(show, "mode", "LEVEL")
+    assert on_view()[0] == "CHARACTER"
+    open_room("test1")
+    assert view.mode == "LEVEL"
+
+
+# --- animations: they start with the game folder of the characters, so this part also runs alone ---
+
+def clip(number):
+    result = bpy.ops.rewr_view.clip(number=number)
+    bpy.ops.ed.undo_push(message="Animation %d" % number)
+    return result
+
+
+def as_it_is(build=""):
+    """The places of the mesh in game units, not rounded. `build`: of this one of two versions."""
+    me = next(o for o in addon._objects("character") if build in ("", o["rewr_build"])).data
+    out = np.zeros(len(me.vertices) * 3, "f")
+    me.vertices.foreach_get("co", out)
+    return out.reshape(-1, 3) / addon.SCALE
+
+
+def in_pose(number, time, stay=True, build="lost"):
+    """The mesh is where the library has it at that time."""
+    model, animation = addon._model(build, "morlock", 0), addon._library("animation")
+    want = model.posed(*animation.pose(addon._moves(build, "morlock", number), time, stay))[0]
+    return np.allclose(as_it_is(build), want, atol=0.01)
+
+
+def users_time():
+    """(frame, part of it, preview range on, its start, its end, and what an animation does not change or gives back)."""
+    s = bpy.context.scene
+    return s.frame_current, round(s.frame_subframe, 3), s.use_preview_range, s.frame_preview_start, s.frame_preview_end, \
+        s.show_keys_from_selected_only, s.frame_start, s.frame_end
+
+
+def marks():
+    """The frames of the keys in the timeline."""
+    data = addon._objects("character")[0].animation_data
+    curves = data.action.layers[0].strips[0].channelbag(data.action_slot).fcurves if data else ()
+    return [round(k.co.x, 3) for c in curves for k in c.keyframe_points]
+
+
+def test_an_animation():
+    cast_game()
+    s = bpy.context.scene
+    s.render.fps = 24
+    character(name="morlock", build="lost")
+    assert (view.clip, addon._clip_label(s, "lost")) == (0, "Stance   key 1 of 1") and in_pose(0, 0), "it does not open with its stance"
+    assert [(row.number, row.name) for row in view.clips] == [
+        (-1, "No Animation"), (0, "Stance"), (1, "Walk / Attack 2"), (2, "Walk, arms / Attack 2, arms..."), (3, "Attack 1"), (4, "Animation 4")]
+    assert [bool(row.problem) for row in view.clips] == [False] * 4 + [True, False] and view.clip_row == 1
+    assert clip(1) == {"FINISHED"} and view.clip_row == 2
+    assert users_time()[:5] == (0, 0, True, 0, 5) and marks() == [0, 2.4, 4.8], (users_time(), marks())
+    for frame in (3, 0, 5, 400):                                # at 5 it is behind the last key: that pose stays
+        s.frame_set(frame)
+        assert in_pose(1, frame * 1000 / 24), frame
+    s.frame_set(3)
+    assert addon._clip_label(s, "lost") == "Walk / Attack 2   key 2 of 3" and len(addon._objects("character")) == 1
+    assert "0xa0" in refused(clip, 3) and view.clip == 1 and in_pose(1, 125), "a damaged one takes the place of the good one"
+    assert clip(-1) == {"FINISHED"} and marks() == [] and not addon._clip_label(s, "lost")
+    assert np.allclose(as_it_is(), addon._model("lost", "morlock", 0).rest()[0], atol=0.01)
+
+
+def test_from_key_to_key():
+    s = bpy.context.scene
+    clip(1)
+    ms = lambda: round(addon._time(s), 1)                       # noqa: E731
+    for to, time in (("NEXT", 100), ("NEXT", 200), ("NEXT", 200), ("BACK", 100), ("FIRST", 0), ("BACK", 0), ("LAST", 200)):
+        assert bpy.ops.rewr_view.key(to=to) == {"FINISHED"} and ms() == time and in_pose(1, time), (to, ms())
+    s.frame_set(3)                                              # 125 ms: between two keys
+    bpy.ops.rewr_view.key(to="BACK")
+    assert ms() == 100
+    view.speed = 0.5
+    assert ms() == 100 and marks() == [0, 4.8, 9.6] and s.frame_preview_end == 10 and in_pose(1, 100), (ms(), marks())
+    view.speed = 1
+    assert ms() == 100 and s.frame_preview_end == 5
+    bpy.ops.rewr_view.key(to="LAST")
+    view.stay = False
+    assert in_pose(1, 200, False) and not in_pose(1, 200)
+    view.stay = True
+    assert in_pose(1, 200)
+    clip(-1)
+    assert not bpy.ops.rewr_view.key.poll() and not bpy.ops.rewr_view.play.poll()
+
+
+def test_the_bones_of_a_pose():
+    clip(1)
+    seen, draw = [], addon._draw_batch
+    addon._draw_batch = lambda known, triangles, *a: seen.append(triangles()[0]) if known not in addon._BATCHES else None
+    try:
+        view.show_bones = True
+        for frame in (0, 0, 3):
+            bpy.context.scene.frame_set(frame)
+            addon._draw_bones(view)
+            addon._BATCHES.setdefault((addon.BONES, "lost"), None)
+        addon._draw_bones(view)
+        assert len(seen) == 3 and not np.allclose(seen[1], seen[2]), "the bones do not move"
+    finally:
+        view.show_bones, addon._draw_batch = False, draw
+
+
+def test_the_scene_gets_its_time_back():
+    s = bpy.context.scene
+    open_room("test1")
+    for mine in ((17, 0, True, 3, 9), (40, 0.5, False, 0, 0), (-5, 0, False, 20, 30)):
+        s.use_preview_range = True
+        s.frame_preview_start, s.frame_preview_end = mine[3:]
+        s.use_preview_range, s.show_keys_from_selected_only = mine[2], mine[0] != 40
+        s.frame_set(mine[0], subframe=mine[1])
+        before = users_time()
+        assert before[:5] == mine, before
+        ways = [lambda: show("mode", "LEVEL"), lambda: clip(-1), lambda: open_room("test2"), lambda: (bpy.ops.rewr_view.map(), show("mode", "LEVEL"))]
+        for i, away in enumerate(ways):
+            character(name="morlock", build="lost")
+            clip(1)
+            s.frame_set(4)
+            character(name="ronin", build="lost") if i == 1 else character(name="morlock", build="1999-07-14")
+            assert i == 1 or users_time() != before and not s.show_keys_from_selected_only
+            character(name="morlock", build="lost")
+            assert view.kept
+            away()
+            assert users_time() == before and not view.kept, (i, before, users_time())
+            assert not bpy.data.actions, "a mark is left over"
+            show("mode", "LEVEL")
+
+
+def test_undo_of_an_animation():
+    s = bpy.context.scene
+    open_room("test1")
+    s.frame_set(33)
+    bpy.ops.ed.undo_push(message="Frame 33")
+    before = users_time()
+    view.character = ""                                         # so that it opens with its stance
+    character(name="morlock", build="lost")
+    clip(1)
+    s.frame_set(3)
+    clip(2)
+    s.frame_set(2)
+    addon._BATCHES[addon.BONES, "lost"] = "those of the attack"
+    bpy.ops.ed.undo()
+    assert (addon.BONES, "lost") not in addon._BATCHES
+    s = bpy.context.scene
+    scene_view()
+    assert view.clip == 1 and in_pose(1, addon._time(s)) and marks() == [0, 2.4, 4.8], (view.clip, addon._time(s))
+    bpy.ops.ed.undo()
+    scene_view()
+    assert view.clip == 0 and in_pose(0, 0)
+    bpy.ops.ed.undo()
+    scene_view()
+    assert view.mode == "LEVEL" and users_time() == before and not view.kept, users_time()
+    bpy.ops.ed.redo()
+    bpy.ops.ed.redo()
+    scene_view()
+    assert view.clip == 1 and in_pose(1, addon._time(bpy.context.scene)) and view.kept
+    show("mode", "LEVEL")
+    assert users_time() == before
+
+
+def test_a_saved_file_with_an_animation():
+    open_room("test1")
+    bpy.context.scene.frame_set(33)
+    before = users_time()
+    character(name="morlock", build="lost")
+    clip(1)
+    bpy.context.scene.frame_set(3)
+    path = os.path.join(GAME.name, "animation.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    addon._forget()
+    bpy.ops.wm.open_mainfile(filepath=path)
+    scene_view()
+    assert view.clip == 1 and marks() == [0, 2.4, 4.8]
+    bpy.context.scene.frame_set(2)                              # before the files are read again: it stays as it was
+    addon._read_again()
+    assert in_pose(1, 2000 / 24) and addon._clip_label(bpy.context.scene, "lost").startswith("Walk")
+    show("mode", "LEVEL")
+    assert users_time() == before, users_time()
+    os.remove(path)
+
+
+def test_the_animation_in_another_version():
+    s = bpy.context.scene
+    character(name="morlock", build="lost")
+    clip(1)
+    s.frame_set(3)
+    character(name="morlock", build="1999-07-14")               # the walk has another number there, and the time stays
+    assert view.clip == 0 and s.frame_current == 3 and in_pose(0, 125, build="1999-07-14")
+    character(name="morlock", build="lost")
+    assert view.clip == 1
+    clip(4)
+    character(name="morlock", build="1999-07-14")               # it has no number 4
+    assert view.clip == -1
+    character(name="morlock", build="lost")
+    assert view.clip == -1, "it moves again"
+    clip(1)
+    s.frame_set(3)
+    character(name="ronin", build="lost")                       # its file has no animation that can be read
+    assert view.clip == -1 and len(view.clips) == 3 and all(row.problem for row in view.clips[1:])
+    character(name="morlock", build="lost")
+    assert (view.clip, s.frame_current) == (0, 0), "another character does not begin with its stance"
+    clip(1)
+    s.frame_set(3)
+    character(name="lamp", build="lost")                        # its stance is as long
+    assert (view.clip, s.frame_current, len(marks())) == (0, 0, 3), "it goes on where the other one was"
+    open_room("test1")
+    s.frame_set(4)
+    character(name="lamp", build="lost")
+    assert (view.clip, s.frame_current) == (0, 0), "the frame of the room is the time of the animation"
+
+
+def test_a_model_that_is_a_flat_picture():
+    character(name="morlock", build="lost")
+    clip(1)
+    flat = addon._model("lost", "morlock", 1)
+    parents, flat.parents = flat.parents, [-1]
+    try:
+        character(name="morlock", build="lost", model=1)
+        assert view.clip == -1 and not view.kept
+        assert len(view.clips) == 1, "it has a list of animations"
+        show("mode", "COMPARE")
+        assert (view.model, len(view.clips), view.clip_first, view.clip) == (1, 1, -1, -1) and addon._character_changes(view)
+        bpy.ops.rewr_view.character()
+    finally:
+        flat.parents = parents
+
+
+def test_play_ends_at_the_last_key():
+    """Without a window nothing plays: the frames come from here."""
+    s = bpy.context.scene
+    character(name="morlock", build="lost")
+    clip(1)
+    playing, addon._playing = addon._playing, lambda: True
+    try:
+        for frame in (4, 0, 1):
+            s.frame_set(frame)
+        assert in_pose(1, 1000 / 24) and "ended" not in addon._LAST, "Repeat does not begin again"
+        view.repeat = False
+        for frame in (4, 0):                                    # Blender begins again
+            s.frame_set(frame)
+        assert in_pose(1, 200) and addon._LAST["ended"]
+        addon._playing = lambda: False
+        addon._stop_at_the_end()
+        assert round(addon._time(s)) == 200 and in_pose(1, 200) and not addon._LAST
+        s.frame_set(0)                                          # a click in the timeline goes back
+        assert in_pose(1, 0)
+        addon._playing = lambda: True
+        for frame in (0, 2):
+            s.frame_set(frame)
+        clip(2)                                                 # another one while it plays: that is no end
+        assert "ended" not in addon._LAST and in_pose(2, 0) and s.frame_current == 0
+        clip(1)
+        s.frame_set(4)
+        view.mode = "LEVEL"                                     # no longer ours
+        s.frame_set(0)
+        assert "ended" not in addon._LAST
+    finally:
+        view.mode, view.repeat, addon._playing = "CHARACTER", True, playing
+        addon._LAST.clear()
+        if bpy.app.timers.is_registered(addon._stop_at_the_end):
+            bpy.app.timers.unregister(addon._stop_at_the_end)
+
+
+def test_a_click_beside_the_button():
+    character(name="morlock", build="lost")
+    view.clip_row = 2
+    assert view.clip == 1
+    view.clip_row = 4                                           # the damaged one
+    assert view.clip == 1
+    view.clip_row = 0
+    assert view.clip == -1
+    addon._clip_row_update(SimpleNamespace(clips=[view.clips[4]], clip_row=0, clip=1, clip_first=-1), None)       # and it is no error
+
+
+def compared(first="1999-04-14"):
+    """The morlock of that version beside that of the Lost Levels."""
+    show("mode", "LEVEL") if view.open_unit else open_room("test1")
+    view.character = ""                                         # so that it opens with its stance
+    character(name="morlock", build="lost")
+    show("mode", "COMPARE")
+    show("first", first)
+    return bpy.context.scene
+
+
+def test_the_list_of_two_versions():
+    s = compared()
+    assert [(r.first, r.number, r.name, r.change, r.missing) for r in view.clips] == [
+        (-1, -1, "No Animation", "", ""), (1, 0, "Stance", "same", ""), (0, 1, "Walk / Attack 2", "changed", ""),
+        (2, 2, "Walk, arms / Attack 2, arms...", "same", ""), (3, -1, "Animation 3", "changed", "Damaged in Lost Levels"),
+        (-1, 4, "Animation 4", "added", "Not in Apr 99")], [(r.first, r.number, r.name, r.change, r.missing) for r in view.clips]
+    assert (view.clip_first, view.clip, view.clip_row) == (1, 0, 1) and not any(r.problem for r in view.clips)
+    assert [addon._clip_number(r) for r in view.clips] == ["", "0", "1", "2", "3", "4"]
+    assert view.clips[2].about.split("\n") == ["Apr 99: Animation 0: Walk / Attack 2. 4 keys", "Lost Levels: Animation 1: Walk / Attack 2. 3 keys"]
+    show("second", "1999-04-14")                                # they change places
+    assert [(r.first, r.number, r.change) for r in view.clips][1:] == [(1 - i, i, c) for i, c in ((0, "changed"), (1, "same"))] + [
+        (2, 2, "same"), (-1, 3, "changed"), (4, -1, "removed")], [(r.first, r.number, r.change) for r in view.clips]
+    fits = lambda: [bool(f) for f in addon.REWR_VIEW_UL_clips.filter_items(SimpleNamespace(bitflag_filter_item=1), None, view, "clips")[0]]     # noqa: E731
+    view.only_changed = True
+    assert fits() == [True, True, False, False, True, True]
+    view.clip_search = "stance"
+    assert not any(fits())
+    view.only_changed = False
+    assert fits() == [False, False, True, False, False, False]
+    view.clip_search = "4"
+    assert fits() == [False] * 5 + [True]
+    view.clip_search = "attack 1"                               # so is its name in the left version only
+    assert fits() == [False, False, False, True, True, False]
+    view.clip_search, view.only_changed = "", True
+    bpy.ops.rewr_view.character()
+    assert all(fits()) and not any(r.change or r.missing for r in view.clips), "one version hides animations"
+    view.only_changed = False
+    assert s.rewr_viewer.clip == view.clip
+
+
+def test_two_versions_move_at_the_same_time():
+    s = compared()
+    for o in addon._objects("character"):
+        o["old"] = True
+    bpy.ops.rewr_view.clip(number=1, first=0)
+    assert all("old" in o for o in addon._objects("character")), "each animation makes the meshes again, and the views flicker"
+    bpy.data.objects.remove(addon._objects("character")[0])
+    bpy.ops.rewr_view.clip(number=1, first=0)
+    assert len(two()) == 2, "what the user deleted does not come back"
+    assert s.frame_preview_end == 15 and marks() == [0, 4.8, 9.6, 14.4], (s.frame_preview_end, marks())        # April's is longer
+    for frame in (0, 3, 6, 15):                                 # the shorter one waits at its last key
+        s.frame_set(frame)
+        assert in_pose(0, min(frame * 1000 / 24, 600), build="1999-04-14") and in_pose(1, min(frame * 1000 / 24, 200)), frame
+    assert (addon._clip_label(s, "1999-04-14"), addon._clip_label(s, "lost")) == ("Walk / Attack 2   key 4 of 4", "Walk / Attack 2   key 3 of 3")
+    s.frame_set(14)
+    bpy.ops.rewr_view.key(to="BACK")
+    assert round(addon._time(s)) == 400 and addon._clip_label(s, "1999-04-14").endswith("key 3 of 4")
+    view.stay = False
+    assert in_pose(0, 400, False, "1999-04-14") and in_pose(1, 200, False)
+    view.stay = True
+    playing, addon._playing, view.repeat = addon._playing, lambda: True, False
+    try:
+        for frame in (14, 0):
+            s.frame_set(frame)
+        assert in_pose(0, 600, build="1999-04-14") and in_pose(1, 200), "the end is not that of the longer one"
+    finally:
+        addon._playing, view.repeat = playing, True
+        addon._LAST.clear()
+        bpy.app.timers.unregister(addon._stop_at_the_end)
+
+
+def test_an_animation_that_one_version_has():
+    s = compared()
+    straight = lambda build: np.allclose(as_it_is(build), addon._model(build, "morlock", 0).rest()[0], atol=0.01)        # noqa: E731
+    view.clip_row = 5                                           # a click beside the button
+    assert (view.clip_first, view.clip) == (-1, 4) and straight("1999-04-14") and in_pose(4, 0)
+    s.frame_set(2)
+    assert straight("1999-04-14") and in_pose(4, 2000 / 24) and not straight("lost")
+    assert (addon._clip_label(s, "1999-04-14"), addon._clip_label(s, "lost")) == ("Not in Apr 99", "Animation 4   key 1 of 2")
+    bpy.ops.rewr_view.clip(first=3)
+    s.frame_set(4)
+    assert straight("lost") and in_pose(3, 4000 / 24, build="1999-04-14") and marks() == [0, 2.4, 4.8]
+    assert addon._clip_label(s, "lost") == "Damaged in Lost Levels"
+    show("second", "1999-07-14")                                # July has no number 3, but the left one stays
+    assert (view.clip_first, view.clip) == (3, -1) and addon._clip_label(s, "1999-07-14") == "Not in Jul 99"
+    show("second", "lost")
+    show("first", "1999-07-14")
+    assert (view.clip_first, view.clip) == (-1, -1) and not view.kept and not marks()
+    assert not addon._clip_label(s, "lost")
+    compared()
+    bpy.ops.rewr_view.clip(first=3)
+    show("second", "1999-04-14")                                # what only the left one shows goes with it
+    assert (view.clip_first, view.clip) == (-1, 3) and in_pose(3, 0, build="1999-04-14")
+    bpy.ops.rewr_view.character()
+    assert (view.clip_first, view.clip) == (-1, 3)
+    bpy.ops.rewr_view.clip(number=0, first=2)                   # with one version there is no left one
+    assert (view.clip_first, view.clip) == (-1, 0)
+
+
+def test_the_animation_stays_with_two_versions():
+    s = compared()
+    bpy.ops.rewr_view.clip(number=1, first=0)
+    s.frame_set(3)
+    show("first", "1999-07-14")
+    assert (view.clip_first, view.clip, s.frame_current) == (0, 1, 3) and in_pose(0, 125, build="1999-07-14") and in_pose(1, 125)
+    show("second", "1999-07-14")
+    assert (view.clip_first, view.clip, s.frame_current) == (1, 0, 3)
+    character(name="lamp", build="lost")                        # it is alone, and begins with its stance
+    assert (view.character_first, view.clip_first, view.clip, s.frame_current) == ("", -1, 0, 0)
+    character(name="morlock", build="lost")
+    show("mode", "COMPARE")
+    character(name="ronin", build="lost")
+    character(name="morlock", build="lost")
+    assert (view.character_first, view.clip_first, view.clip) == ("1999-07-14", 1, 0), "the left one has another stance"
+
+
+def test_undo_and_a_file_with_two_versions():
+    open_room("test1")
+    bpy.context.scene.frame_set(33)
+    bpy.ops.ed.undo_push(message="Frame 33")
+    before = users_time()
+    s = compared()
+    clip_of_both = lambda: (bpy.ops.rewr_view.clip(number=1, first=0), bpy.ops.ed.undo_push(message="Both"))    # noqa: E731
+    clip_of_both()
+    s.frame_set(6)
+    bpy.ops.rewr_view.character()
+    bpy.ops.ed.undo_push(message="One")
+    bpy.ops.ed.undo()
+    scene_view()
+    s = bpy.context.scene
+    assert len(two()) == 2 and (view.clip_first, view.clip) == (0, 1)
+    assert in_pose(0, addon._time(s), build="1999-04-14") and in_pose(1, min(addon._time(s), 200))
+    s.frame_set(3)
+    path = os.path.join(GAME.name, "two.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    addon._forget()
+    bpy.ops.wm.open_mainfile(filepath=path)
+    scene_view()
+    s = bpy.context.scene
+    assert len(two()) == 2 and addon._side_by_side(view) and not addon._character_changes(view)
+    addon._read_again()
+    assert addon._character_changes(view) and addon._clip_label(s, "1999-04-14").startswith("Walk")
+    s.frame_set(6)
+    assert in_pose(0, 250, build="1999-04-14") and in_pose(1, 200)
+    show("mode", "LEVEL")
+    assert users_time() == before and not bpy.data.actions, users_time()
+    os.remove(path)
+
+
+def test_what_changed():
+    show("mode", "LEVEL")
+    character(name="morlock", build="lost")
+    context = false_context(None)
+    panel = next(p for p in addon.PANELS if p.bl_label == "What changed" and getattr(p, "bl_category", "") == "Characters")
+    assert not panel.poll(context)
+    compared()
+    assert panel.poll(context)
+    faces, pairs = addon._character_changes(view)
+    assert (faces.same, faces.removed, faces.new, faces.painted, faces.moved) == (9, 1, 1, 1, 0), faces
+    texts = drawn(addon.draw_character_changes, view)
+    assert texts == ["Same faces", "9", "Removed", "1", "New", "1", "Same place, another texture", "1", "Bones", "3", "Same animations", "2",
+                     "Changed", "2", "Only in Apr 99", "0", "Only in Lost Levels", "1"], texts
+    assert addon._clip_change(pairs[3][1], pairs[3][1]) == "", "both are damaged"
+    texts = drawn(addon.draw_character, view)
+    assert texts[:1] == ["Turelim (morlock)"] and texts[-8:] == ["Version", "Apr 99 to Lost Levels", "Faces", "10", "Bones", "3", "Animations", "4 to 5"], texts
+    show("first", "1999-07-14")
+    before = addon._COMPARED.copy()
+    key = CAST, "morlock", "1999-07-14", "lost", "character", 0
+    faces, pairs = addon._COMPARED[key]
+    addon._COMPARED[key] = faces, [p for p in pairs if p[0]]
+    assert drawn(addon.draw_character_changes, view)[:2] == ["The model and its animations are the same", "The files differ in what is not shown here"]
+    addon._COMPARED[key][0].painted = 1
+    assert drawn(addon.draw_character_changes, view)[0] == "Same faces", "another texture is a difference"
+    faces.painted = 0
+    addon._COMPARED.update(before)
+    assert drawn(addon.draw_character_changes, view)[0] == "Same faces"
+    show("mode", "LEVEL")
+
+
+def test_the_portrait_is_in_the_stance():
+    who = addon._cast("lost")["morlock"]
+    model, portrait = addon._model("lost", "morlock", 0), addon._library("portrait")
+    want = model.posed(*addon._library("animation").pose(addon._moves("lost", "morlock", 0), 0))[0]
+    addon._faces().pop(who.digest, None)
+    addon._add_face("lost", who)
+    pixels = np.array(addon._faces()[who.digest].image_pixels_float).reshape(96, 96, 4)[::-1]
+    drawn, straight = portrait.draw(want, model) / 255, portrait.draw(model.rest()[0], model) / 255
+    assert np.allclose(pixels, drawn, atol=0.01) and not np.allclose(pixels, straight, atol=0.01)
+    ronin = addon._model("lost", "ronin", 0)
+    assert np.allclose(addon._opening("lost", addon._cast("lost")["ronin"], ronin), ronin.rest()[0])
+
+
 failed = 0
 bpy.ops.ed.undo_push(message="Start")
-for name, test in [(k, v) for k, v in list(globals().items()) if k.startswith("test_")]:
+TESTS = [k for k in globals() if k.startswith("test_")]
+CAST_FIRST, MOVES_FIRST = map(TESTS.index, ("test_a_character", "test_an_animation"))
+PARTS = {"rooms": TESTS[:CAST_FIRST], "characters": TESTS[CAST_FIRST:MOVES_FIRST], "animations": TESTS[MOVES_FIRST:]}
+for name, test in [(k, globals()[k]) for k in PARTS.get(sys.argv[-1], TESTS)]:
     try:
         test()
         print("ok    ", name)
@@ -1487,12 +2318,21 @@ for name, test in [(k, v) for k, v in list(globals().items()) if k.startswith("t
         failed += 1
         print("FAILED", name)
         traceback.print_exc()
+bpy.context.scene.frame_set(12)
+before = users_time()
+if sys.argv[-1] != "rooms":
+    character(name="morlock", build="lost")
+    show("mode", "COMPARE")
+    bpy.ops.rewr_view.clip(number=1, first=0)
 addon.unregister()
+if users_time() != before:
+    failed += 1
+    print("FAILED the add-on goes, and the time is", users_time(), "and was", before)
 for p, poll in POLLS.items():
     if p.__dict__.get("poll") is not poll:
         failed += 1
         print("FAILED", p.__name__, "has another poll")
-if script() is not None or "mine" not in [t.as_string() for t in bpy.data.texts]:
+if script() is not None or POLLS and "mine" not in [t.as_string() for t in bpy.data.texts]:
     failed += 1
     print("FAILED the texts are", list(bpy.data.texts))
 left = [n for n, f in addon.HANDLERS if f in getattr(bpy.app.handlers, n)] + \

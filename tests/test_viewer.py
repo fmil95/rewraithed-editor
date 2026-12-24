@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 import zlib
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -18,7 +19,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 
 import rooms  # noqa: E402
-from viewer import archives, areas, atlas, compare, elements, joined, layouts, picture, scene, scripts, signals, sources, world  # noqa: E402
+from viewer import (animation, archives, areas, atlas, characters, compare, elements, joined, layouts, picture, portrait, scene,  # noqa: E402
+                    scripts, signals, sources, world)
 import disc  # noqa: E402
 import drm  # noqa: E402
 import textures  # noqa: E402
@@ -103,7 +105,7 @@ class Textures(unittest.TestCase):
 
     def test_pages_are_those_of_the_tools(self):
         level, crm = self.room.level, rooms.crm()
-        slow, fast = textures.build_vram(level, crm), atlas.video_memory(level, crm)
+        slow, fast = textures.build_vram(level, crm), atlas.video_memory(rooms.BLOCK, crm)
         self.assertEqual(fast.ravel().tolist(), slow)
         for tpage, clut in self.room.pages + [(31, 0), (8 | 3 << 7, 0), (15 | 2 << 7, 0), (8, 0xFFFF)]:
             self.assertEqual(atlas.page(fast, tpage, clut).tobytes(), textures.page_image(slow, tpage, clut))
@@ -511,10 +513,25 @@ class Damage(unittest.TestCase):
         # each reader has met a damaged room, and the rest of that room was still there
         self.assertLessEqual({"path", "event", "sounds", "plan markers", "effects", "camera keys", "trigger lists", "face"}, self.met)
 
+    def test_any_damage_is_a_character_error_or_a_character(self):
+        bad, broken = 0, 0
+        for data in self.damaged(rooms.character(), 900):
+            crm = rooms.crm()[:len(data) % 5000]
+            try:
+                characters._is_character(drm.Drm(data))
+            except elements.BROKEN:             # find() leaves it out
+                broken += 1
+            try:
+                m = characters.from_files("walker", "tests", data, 0, atlas.from_memory(characters.block(crm), crm))
+                portrait.draw(m.rest()[0], m, 16)
+            except characters.CharacterError:
+                bad += 1
+        self.assertGreater(min(bad, broken), 100)
+
     met = set()
 
-    def damage(self, good, times):
-        bad, rng = 0, random.Random(2)
+    def damaged(self, good, times):
+        rng = random.Random(2)
         for n in range(times):
             data = bytearray(good)
             if n % 3 == 0:
@@ -525,8 +542,13 @@ class Damage(unittest.TestCase):
                     first, last = rng.choice(((0, len(data) - 4), (2048, len(data) - 4), (2048, 2048 + 0x100)))
                     struct.pack_into("<I", data, rng.randrange(first, last) & ~3,
                                      rng.choice((0, 1, 0x7FFFFFFF, 0xFFFFFFFF, rng.getrandbits(32), rng.randrange(4000))))
+            yield bytes(data)
+
+    def damage(self, good, times):
+        bad = 0
+        for data in self.damaged(good, times):
             try:
-                room = scene.from_files("test1", "tests", bytes(data), rooms.crm())
+                room = scene.from_files("test1", "tests", data, rooms.crm())
             except scene.RoomError:
                 bad += 1
                 continue
@@ -548,6 +570,12 @@ class Game:
         for ext, data in (("drm", rooms.drm(unit, **kw)), ("crm", rooms.crm())):
             with open(os.path.join(bin_dir, unit + "." + ext), "wb") as f:
                 f.write(data)
+
+    def character(self, where, name, crm=True, **kw):
+        folder = (*where.split("/"), "kain2", "object", name)
+        self.file(*folder, name + ".drm", data=rooms.character(**kw))
+        if crm:
+            self.file(*folder, name + ".crm", data=rooms.crm())
 
     def file(self, *parts, data=b""):
         p = os.path.join(self.path, *parts)
@@ -1262,6 +1290,502 @@ class World(unittest.TestCase):
         found = dict(world.read(sources.open_build("lost", g.path), problems))
         self.assertEqual((list(found), found["test3"], len(problems)), (["test1", "test2", "test3"], None, 1))
         self.assertIn("test3", problems[0])
+
+
+class Characters(unittest.TestCase):
+    MANY = [((0, 0, 100), -1)] + [((1, 0, 0), 0)] * 19          # the bones of one that is no monster
+
+    def model(self, number=0, texels=True, **kw):
+        crm = rooms.crm()
+        return characters.from_files("walker", "tests", rooms.character(**kw), number,
+                                     atlas.from_memory(characters.block(crm), crm) if texels else None)
+
+    def texel(self, m, face):
+        """The picture's texels at the corners of a face, as a view with sharp texels picks them."""
+        h, w = m.image.shape[:2]
+        return [tuple(m.image[int((1 - v) * h), int(u * w)].tolist()) for u, v in m.uv[face]]
+
+    def test_each_vertex_is_at_its_bone(self):
+        m = self.model()
+        points, bones = m.rest()
+        self.assertEqual(bones.tolist(), [[0, 0, 100], [10, 0, 120], [10, -5, 150]])
+        self.assertEqual(points.tolist(), [[a + b for a, b in zip(c, at)] for at in bones.tolist() for c in rooms.CORNERS])
+        self.assertEqual((m.bone.tolist(), m.parents), ([0, 0, 0, 1, 1, 1, 2, 2, 2], [-1, 0, 1]))
+        self.assertEqual(m.faces.tolist(), [list(f[:3]) for f in rooms.BODY])
+        self.assertEqual(m.problems, [])
+
+    def test_a_bone_whose_parent_comes_later(self):
+        _, bones = self.model(bones=[((1, 0, 0), 1), ((0, 2, 0), 1), ((0, 0, 3), 7)]).rest()
+        self.assertEqual(bones.tolist(), [[1, 0, 0], [0, 2, 0], [0, 0, 3]])
+
+    def test_a_vertex_without_a_bone(self):
+        data = bytearray(rooms.character())
+        d = drm.Drm(bytes(data))
+        last = d.header_size + d.ptr(d.ptr(d.ptr(0x0C)) + 0x1C) + 2 * 24 + 10
+        struct.pack_into("<h", data, last, 7)                   # the last bone has one vertex less
+        m = characters.from_files("walker", "tests", bytes(data))
+        self.assertEqual((m.bone[8], m.rest()[0][8].tolist()), (-1, list(rooms.CORNERS[2])))
+
+    def test_the_texels_of_each_face(self):
+        m, vram = self.model(), atlas.video_memory(rooms.BLOCK, rooms.crm())
+        for i, (*_, look) in enumerate(rooms.BODY):
+            if look == rooms.PLAIN:
+                self.assertEqual(self.texel(m, i), [(255, 255, 255, 255)] * 3)
+                self.assertEqual(m.colours[i].tolist(), [c // 2 for c in look])     # 128 leaves a texel as it is
+                continue
+            u0, v0, clut, u1, v1, tpage, u2, v2, _ = rooms.TEXTURES[look]
+            page = atlas.page(vram, tpage, clut)
+            self.assertEqual(self.texel(m, i), [tuple(page[v, u].tolist()) for u, v in ((u0, v0), (u1, v1), (u2, v2))], i)
+            self.assertEqual(m.colours[i].tolist(), list(rooms.SKIN[look]))
+
+    def test_no_textures(self):
+        m = self.model(texels=False)
+        self.assertEqual(m.problems, ["no .crm: it has no textures"])
+        self.assertEqual({t for i in range(len(m.faces)) for t in self.texel(m, i)}, {(255,) * 4})
+        self.assertEqual(self.texel(self.model(bodies=[[(0, 1, 2, rooms.PLAIN)]]), 0), [(255,) * 4] * 3)
+
+    def test_the_other_models(self):
+        self.assertEqual(len(self.model(1).faces), 3)
+        with self.assertRaises(characters.CharacterError):
+            self.model(2)
+
+    def test_a_list_with_a_negative_count(self):
+        for field in (0x00, 0x10, 0x18):
+            for more in range(0, 24, 4):            # for numpy it is "all there are", if the rest of the file is that long
+                data = bytearray(rooms.character()) + bytes(more)
+                d = drm.Drm(bytes(data))
+                struct.pack_into("<i", data, d.header_size + d.ptr(d.ptr(0x0C)) + field, -1)
+                with self.assertRaises(characters.CharacterError):
+                    characters.from_files("walker", "tests", bytes(data))
+
+    def test_faces_that_cannot_be_drawn(self):
+        m = self.model(bodies=[[(0, 1, 2, 0), (0, 1, 1, 0), (0, 1, 9, 0)]])
+        self.assertEqual((m.faces.tolist(), m.problems), ([[0, 1, 2]], ["1 faces name a vertex that is not there"]))
+
+    def find(self, name="lost"):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        game = Game(folder.name)
+        self.fill(game)
+        game.file("lost", "index.txt")
+        build = sources.open_build(name, game.path)
+        self.addCleanup(build.close)
+        return build, {c.name: c for c in characters.find(build) if c}
+
+    def test_which_objects_are_characters(self):
+        def fill(g):
+            g.add("lost", "test1", objects=["Ghoul", "crate", "ariel", "spark", "clips", "gone", "statue", "Ghoul"])
+            g.add("lost", "test2", objects=["ghoul"])
+            g.add("lost", "test3")
+            g.file("lost", "kain2", "area", "test", "bin", "test4.drm", data=b"no level")
+            g.character("lost", "ghoul", clips=5)
+            g.character("lost", "raziel", mark=rooms.RAZIEL)
+            g.character("lost", "crate", mark=1)
+            g.character("lost", "ariel", mark=None, bones=self.MANY, bodies=[rooms.BODY[:3]])
+            g.character("lost", "spark", bodies=[rooms.BODY[:3]])               # a soul: a monster without a body
+            g.character("lost", "clips", bodies=[])
+            g.character("lost", "statue", mark=None, bones=self.MANY, clips=1)
+        self.fill = fill
+        _, found = self.find()
+        self.assertEqual(list(found), ["ariel", "ghoul", "raziel"])
+        ghoul = found["ghoul"]
+        self.assertEqual((ghoul.rooms, ghoul.models, ghoul.bones, ghoul.clips), (("test1", "test2"), 2, 3, 5))
+        self.assertEqual((found["ariel"].bones, found["raziel"].rooms), (20, ()))
+        self.assertEqual([(c.group, c.label) for c in found.values()],
+                         [("Spirits", "Ariel"), ("Others", "ghoul"), ("Main", "Raziel")])
+
+    def test_the_same_files_have_the_same_digest(self):
+        def fill(g):
+            g.add("lost", "test1", objects=["ghoul", "twin", "other", "bare"])
+            for name, more in (("ghoul", {}), ("twin", {}), ("other", {"clips": 3}), ("bare", {"crm": False})):
+                g.character("lost", name, **more)
+        self.fill = fill
+        found = self.find()[1]
+        self.assertEqual(found["ghoul"].digest, found["twin"].digest)
+        self.assertEqual(len({c.digest for c in found.values()}), 3)
+
+    def test_the_rooms_of_each_layout(self):
+        for layout in rooms.BUILDS:
+            self.fill = lambda g: (g.add("lost", "test1", build=layout, objects=["ghoul"]), g.character("lost", "ghoul"))
+            self.assertEqual(self.find()[1]["ghoul"].rooms, ("test1",), layout)
+
+    def test_a_disc_that_has_only_flat_files(self):
+        files = {disc.level_path("test1"): rooms.drm("test1", build="february", objects=["ghoul"]),
+                 characters.path("ghoul"): rooms.character(), characters.path("ghoul", "crm"): rooms.crm()}
+        self.fill = lambda g: g.file("proto", "x", "a.bin", data=flat_image(files))
+        build, found = self.find("1999-02-04")
+        self.assertEqual(found["ghoul"].rooms, ("test1",))
+        self.assertEqual(characters.load(build, found["ghoul"]).problems, [])
+
+    def test_the_textures_of_its_room(self):
+        self.fill = lambda g: (g.add("lost", "test1", objects=["ghoul"]), g.character("lost", "ghoul", crm=False))
+        build, found = self.find()
+        m = characters.load(build, found["ghoul"])
+        self.assertEqual((m.problems, m.build, m.name), ([], "lost", "ghoul"))
+        self.assertTrue((m.image == self.model().image).all())
+        os.remove(os.path.join(build.folders[0], "kain2", "area", "test", "bin", "test1.crm"))
+        self.assertEqual(characters.load(build, found["ghoul"]).problems, ["no .crm: it has no textures"])
+
+    def test_the_textures_of_the_remaster(self):
+        """The palette's field has the number of a page, and there is no .crm."""
+        self.fill = lambda g: (g.add("lost", "test1", objects=["ghoul"]), g.character("lost", "ghoul", bodies=[rooms.BODY[:1]] * 2))
+        build, found = self.find()
+        asked = []
+        build.pages = SimpleNamespace(page=lambda n: asked.append(n) or np.full((256, 256), 31, "u2"))
+        m = characters.load(build, characters.Character("ghoul", ("test1",), 2, 3, 2, ""))
+        self.assertEqual((asked, m.problems), ([rooms.clut(*rooms.PALETTE_4)], []))
+        self.assertEqual(self.texel(m, 0), [(255, 0, 0, 255)] * 3)
+
+    def test_a_character_that_is_not_there(self):
+        self.fill = lambda g: g.add("lost", "test1")
+        build, found = self.find()
+        self.assertEqual(found, {})
+        with self.assertRaises(characters.CharacterError):
+            characters.load(build, characters.Character("ghoul", (), 1, 3, 0, ""))
+
+    def test_the_place_of_the_textures(self):
+        self.assertEqual(characters.block(rooms.crm()), rooms.BLOCK)
+        for head in (b"", bytes(30), bytes(20) + struct.pack("<4i", 0, 0, 0x7FFFFFFF, 1), bytes(20) + struct.pack("<4i", -5000, 0, 8, 1)):
+            self.assertEqual(characters.block(head), (0, 0, 0, 0))      # no picture of 2 GB
+
+    def test_the_groups(self):
+        who = [characters.Character(name, (), 1, 3, 0, "") for name in ("zz", "ronin", "aa", "kain", "raziel", "moebius")]
+        shown = lambda text="": [(g, [c.name for c in mine]) for g, mine in characters.groups(who, text)]      # noqa: E731
+        self.assertEqual(shown(), [("Main", ["raziel", "kain"]), ("Vampires", ["ronin"]), ("Others", ["moebius", "aa", "zz"])])
+        self.assertEqual(shown(" RON "), [("Vampires", ["ronin"])])
+        self.assertEqual(shown("dumah"), shown("vampire"))
+        self.assertEqual((shown("dumah"), shown("none")), ([("Vampires", ["ronin"])], []))
+
+    def changes(self, first, second):
+        """(faces the same, removed, new, painted, the bones of both, moved) from one character's arguments to another's."""
+        c = characters.compare(self.model(**first), self.model(**second))
+        self.assertEqual(c.any, bool(c.removed or c.new or c.painted or c.moved or c.bones[0] != c.bones[1]))
+        return c.same, c.removed, c.new, c.painted, c.bones, c.moved
+
+    def test_compare_the_faces(self):
+        one = {"bodies": [rooms.BODY]}
+        all_the_same = (10, 0, 0, 0, (3, 3), 0)
+        self.assertEqual(self.changes(one, one), all_the_same)
+        self.assertEqual(self.changes(one, {"bodies": [rooms.BODY[::-1]]}), all_the_same)
+        self.assertEqual(self.changes(one, {"bodies": [rooms.BODY[2:] + [(0, 3, 6, 4)]]}), (8, 2, 1, 0, (3, 3), 0))
+        self.assertEqual(self.changes(one, {"bodies": [rooms.BODY + rooms.BODY[:1]]}), (10, 0, 1, 0, (3, 3), 0))
+        self.assertEqual(self.changes({"bodies": [[]]}, one), (0, 0, 10, 0, (3, 3), 0))
+
+    def test_compare_the_textures(self):
+        first, *others = rooms.BODY
+        one = {"bodies": [rooms.BODY]}
+        for look, count in ((1, 1), (rooms.PLAIN, 1), (0, 0)):
+            self.assertEqual(self.changes(one, {"bodies": [[(0, 1, 2, look), *others]]})[:4], (10, 0, 0, count), look)
+        plain = [{"bodies": [[(0, 1, 2, look)]]} for look in ((200, 100, 50), (200, 100, 90))]
+        self.assertEqual(self.changes(*plain)[:4], (1, 0, 0, 1))
+        # a front and a back at one place: which one comes first in the file does not count, but which texture each one has
+        both = [{"bodies": [[(0, 1, 2, a), (0, 2, 1, b)]]} for a, b in ((0, 1), (0, 0))]
+        self.assertEqual(self.changes(both[0], {"bodies": [both[0]["bodies"][0][::-1]]})[:4], (2, 0, 0, 0))
+        self.assertEqual(self.changes(*both)[:4], (2, 0, 0, 1))
+        # the texels count, not their place in the picture or the video memory
+        a, b = self.model(), self.model()
+        b.image = np.concatenate([np.zeros((5, *b.image.shape[1:]), "u1"), b.image])
+        b.uv = b.uv * (1, (len(b.image) - 5) / len(b.image))
+        self.assertFalse(characters.compare(a, b).any)
+        turned = self.model()
+        turned.faces, turned.uv = np.roll(turned.faces, 1, 1), np.roll(turned.uv, 1, 1)       # it starts with another corner
+        self.assertFalse(characters.compare(a, turned).any)
+        turned.uv = np.roll(turned.uv, 1, 1)
+        self.assertGreater(characters.compare(a, turned).painted, 0)
+
+    def test_compare_the_bones(self):
+        (at, parent), *others = rooms.BONES
+        same = self.model().rest()[0].tolist()
+        self.assertEqual(self.changes({}, {"bones": [((0, 0, 101), -1), *others]}), (0, 10, 10, 0, (3, 3), 1))
+        self.assertEqual(self.changes({}, {"bones": rooms.BONES + [((1, 1, 1), 0)]}), (10, 0, 0, 0, (3, 4), 0))
+        hung = {"bones": [*rooms.BONES[:2], ((10, -5, 50), 0)]}         # it is where it was, but on another bone
+        self.assertEqual(self.model(**hung).rest()[0].tolist(), same)
+        self.assertEqual(self.changes({}, hung), (10, 0, 0, 0, (3, 3), 1))
+        self.assertEqual(self.changes({}, {"bones": [*rooms.BONES[:2], ((0, -5, 30), 0)]})[5], 1)
+
+    def test_the_names(self):
+        codes = [code for names in characters.NAMES.values() for code in names]
+        labels = [label for names in characters.NAMES.values() for label in names.values()]
+        self.assertEqual((len(set(codes)), len(set(labels))), (len(codes), len(labels)))
+        self.assertIn(characters.PLAYER, characters.NAMES["Main"])
+
+
+class Animations(unittest.TestCase):
+    HUMAN = {"mark": None, "bodies": [], "moves": [(100, 1, [[(0, 0, "same", 5)]]), ("other", 0), (200, 4, [[(1, 5, "same", 2048)]])]}
+
+    def build(self, **files):
+        """A game with these objects, {name: character's arguments}."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        game = Game(folder.name)
+        for name, more in files.items():
+            game.character("lost", name, **more)
+        game.file("lost", "index.txt")
+        build = sources.open_build("lost", game.path)
+        self.addCleanup(build.close)
+        return build
+
+    def ghoul(self, build, clips, bones=3):
+        return characters.Character("ghoul", ("test1",), 2, bones, clips, "")
+
+    def moves(self, clip, **more):
+        build = self.build(ghoul={"moves": [clip], **more})
+        who = self.ghoul(build, 1)
+        return animation.load(build, who, 0, characters.load(build, who))
+
+    def values(self, *track, keys=5, **more):
+        """What the only track of an animation says."""
+        return self.moves((100, keys, [[(1, 0, *track)]]), **more).values[:, 1, 0].tolist()
+
+    def test_the_kinds_of_a_track(self):
+        self.assertEqual(self.values("raw", 5, -6, 7, -8, 9), [5, -6, 7, -8, 9])
+        self.assertEqual(self.values("raw", -5, 6, 7, -8, 9), [-5, 6, 7, -8, 9])        # its first word looks like another kind
+        self.assertEqual(self.values("same", -4000), [-4000] * 5)
+        # a line ends at its last key, and the next one begins there. A part of a step goes towards zero
+        self.assertEqual(self.values("lines", 100, (2, -5), (3, 300)), [100, 98, 95, 195, 295])
+        self.assertEqual(self.values("lines", 7, (0, 9), (4, 8)), [7, 18, 20, 22, 24])
+
+    def test_a_track_in_steps(self):
+        # 7, 8, 9... in the table. Bits 4, 2 and 1 are the step, its half and its quarter, and 8 goes down
+        self.assertEqual(self.values("steps", 2, 50, 0, 0, 8, 0, 0), [51, 52, 52, 52, 52])
+        self.assertEqual(self.values("steps", 8, 0, 4, 2, 1, 7, 15), [18, 29, 35, 59, 11])
+        self.assertEqual(self.values("steps", 63, 0, 7, 7, 7), [1085, 2170, 3255, 3327, 3395])
+        self.assertEqual(self.values("steps", 63, 32000, 7, 0, 0, 0, 0)[0], 32000 + 1085 - 65536)     # 16 bits
+
+    def test_which_value_a_track_is_for(self):
+        m = self.moves(rooms.WAVE)
+        self.assertEqual((m.step, m.last, m.values.shape), (100, 200, (3, 3, 9)))
+        self.assertEqual(m.values[:, 0].tolist(), [[0, 0, 0, 4096, 4096, 4096, 0, y, 100] for y in (0, -30, -50)])
+        self.assertEqual(m.values[1, 1].tolist(), [1024, 0, 0, 4096, 4096, 4096, 10, 0, 20])
+        self.assertEqual(m.values[:, 2, [2, 6]].tolist(), [[100, 9], [75, -1], [50, 0]])
+        # a section without data
+        m = self.moves((100, 1, [[(0, 3, "same", 2048), (2, 8, "raw", 77)], []]))
+        self.assertEqual((m.values[0, 0, 3], m.values[0, 2, 8]), (2048, 77))
+
+    def test_only_the_first_keys(self):
+        build = self.build(ghoul={"moves": [rooms.WAVE]})
+        who = self.ghoul(build, 1)
+        model = characters.load(build, who)
+        whole = animation.load(build, who, 0, model).values
+        for keys in (1, 2, 9):
+            self.assertEqual(animation.load(build, who, 0, model, keys).values.tolist(), whole[:keys].tolist())
+
+    def test_february(self):
+        for mark in (rooms.OLD, rooms.OLD_RAZIEL):
+            m = self.moves(rooms.WAVE, mark=mark)
+            self.assertEqual((m.step, m.values[:, 0, 7].tolist(), m.values[:, 2, 2].tolist()), (100, [0, -30, -50], [100, 75, 50]))
+
+    def test_the_list(self):
+        plain = (100, 3, [[(1, 0, "same", 5)]])
+        for mark, tail in ((rooms.MONSTER, 33), (rooms.OLD, 20)):
+            moves = [plain, ("HUMAN", 2), plain, ("human", 1), ("nobody", 0), ("human", 9), None, (100, 2000, [[(1, 0, "same", 5)]]), (0, 1, [[]]),
+                     (0, 2, [[(1, 0, "same", 5)]])]
+            build = self.build(ghoul={"mark": mark, "moves": moves, "plays": rooms.PLAYS},
+                               human={**self.HUMAN, "mark": mark if mark == rooms.OLD else None})
+            found = animation.clips(build, self.ghoul(build, len(moves) + 1))
+            self.assertEqual([c.number for c in found], [*range(11)])
+            by = {c.number: c for c in found}
+            self.assertEqual((by[0].keys, by[0].step, by[0].length, by[0].owner, by[0].problem), (3, 100, 200 + tail, "", ""))
+            self.assertEqual((by[1].keys, by[1].step, by[1].length, by[1].owner), (4, 200, 600 + tail, "human"))
+            self.assertEqual([bool(by[i].problem) for i in range(11)], [i not in (0, 1, 2, 8) for i in range(11)])
+            who = self.ghoul(build, 1)
+            m = animation.load(build, who, 1, characters.load(build, who))
+            self.assertEqual((len(m.values), m.values[0, 1, 5]), (4, 2048))
+            with self.assertRaisesRegex(characters.CharacterError, "animation 4 cannot be read"):
+                animation.load(build, who, 4, characters.load(build, who))
+
+    def test_a_damaged_track_is_in_the_list(self):
+        for track, text in ((("raw", 0x0A000, 1), "0xa0"), (("lines", 1, (31, 0)), "")):
+            data = {"moves": [(100, 2, [[(1, 0, *track)]])]}
+            build = self.build(ghoul=data)
+            self.assertIn(text, animation.clips(build, self.ghoul(build, 1))[0].problem)
+        build = self.build(ghoul={"moves": [(100, 900, [[(1, 0, "raw", 1)]])]})
+        self.assertIn("past the end", animation.clips(build, self.ghoul(build, 1))[0].problem)
+
+    def test_the_names(self):
+        for mark in rooms.MONSTERS:
+            d = drm.Drm(rooms.character(mark=mark, plays=rooms.PLAYS))
+            # clip 0 is the stance, and it runs with it. "Walk" is clip 1 for the legs and 2 for the arms. Role 5 has a row that is not there
+            self.assertEqual(animation.names(d), {0: ("Stance",), 1: ("Walk", "Attack 2"), 2: ("Walk, arms", "Attack 2, arms", "Idle 1, arms"),
+                                                  3: ("Attack 1",)}, hex(mark))
+        for mark in (None, rooms.RAZIEL, 0xACE00099):
+            self.assertEqual(animation.names(drm.Drm(rooms.character(mark=mark))), {})
+        self.assertEqual(len(animation.ROLES), len(set(animation.ROLES)))
+
+    def test_an_idle_has_its_name_only_if_there_is_no_better_one(self):
+        plays = {**rooms.PLAYS, "rows": [(0, 0), (1, 1), (2, 1)], "roles": {2: 0}, "attacks": [], "idles": [0, 1, 1, 1], "sections": 1}
+        found = animation.names(drm.Drm(rooms.character(plays=plays)))
+        self.assertEqual(found, {0: ("Walk",), 1: ("Idle 2", "Idle 3", "Idle 4")})
+        label = lambda *names: animation.Clip(12, names).label      # noqa: E731
+        self.assertEqual((label(), label("Walk"), label("Walk", "Run"), label("a", "b", "c")), ("Animation 12", "Walk", "Walk / Run", "a / b..."))
+
+    def test_the_named_ones_come_first(self):
+        plain = (100, 1, [[]])
+        build = self.build(ghoul={"moves": [plain] * 5, "plays": {**rooms.PLAYS, "rows": [(4, 4), (2, 2), (3, 3)]}})
+        self.assertEqual([c.number for c in animation.clips(build, self.ghoul(build, 5))], [2, 3, 4, 0, 1])
+
+    def test_names_that_cannot_be_read(self):
+        data = bytearray(rooms.character(moves=[rooms.WAVE], plays=rooms.PLAYS))
+        d = drm.Drm(bytes(data))
+        struct.pack_into("<I", data, d.header_size + d.ptr(0x1C) + 0x40, 0x7FFFFFF0)
+        build = self.build(ghoul={})
+        build.read = lambda *a: bytes(data)
+        self.assertEqual([(c.label, c.problem) for c in animation.clips(build, self.ghoul(build, 1))], [("Animation 0", "")])
+
+    def digests(self, *clips, **more):
+        build = self.build(ghoul={"moves": clips, **more})
+        return [c.digest for c in animation.clips(build, self.ghoul(build, len(clips)))]
+
+    def test_the_same_values_have_the_same_digest(self):
+        track = 1, 0, "raw", 5, 6, 7
+        a, b, *others = self.digests((100, 3, [[track]]), (100, 3, [[track]]), (100, 3, [[(1, 0, "raw", 5, 6, 8)]]), (100, 3, [[(1, 1, "raw", 5, 6, 7)]]),
+                                     (100, 3, [[(2, 0, "raw", 5, 6, 7)]]), (200, 3, [[track]]), (100, 2, [[track]]), (100, 3, [[]]))
+        self.assertEqual((a, len({a, *others})), (b, 1 + len(others)))
+        self.assertEqual(self.digests((100, 3, [[track]]), mark=rooms.OLD), [a])       # February 4 has another head
+        self.assertEqual(self.digests((100, 3, [[track], []])), [a])
+        self.assertEqual(self.digests((100, 2, [[(1, 0, "raw", 0xA000, 1)]])), [""])
+        self.assertEqual(len(set(self.digests(*((100, keys, [[(1, 0, "same", 5)]]) for keys in (1, 2, 3))))), 3)
+
+    def paired(self, first, second):
+        """[(number, number)] for animations as (number, names, digest)."""
+        first, second = ([animation.Clip(n, tuple(names.split()), digest=digest) for n, names, digest in side] for side in (first, second))
+        found = [(a and a.number, b and b.number) for a, b in animation.pairs(first, second)]
+        back = {(a and a.number, b and b.number) for b, a in animation.pairs(second, first)}
+        self.assertEqual(set(found), back, "it is not the same from the other side")
+        return found
+
+    def test_the_same_animation_in_two_versions(self):
+        self.assertEqual(self.paired([(0, "", "a"), (1, "", "b"), (2, "", "c")], [(0, "", "b"), (1, "", "x"), (2, "", "a")]),
+                         [(1, 0), (None, 1), (0, 2), (2, None)])
+        self.assertEqual(self.paired([(0, "Walk", "a"), (1, "Hit", "b")], [(1, "Walk", "x"), (0, "Hit", "y")]), [(0, 1), (1, 0)])
+        self.assertEqual(self.paired([(4, "", "a")], [(4, "", "b")]), [(4, 4)])
+        self.assertEqual(self.paired([(4, "", "a")], [(4, "Walk", "b")]), [(4, 4)])
+        self.assertEqual(self.paired([(4, "Hit", "a")], [(4, "Walk", "b")]), [(None, 4), (4, None)])      # a walk is no hit
+        self.assertEqual(self.paired([(4, "Walk Run", "a")], [(7, "Walk", "b"), (4, "Run", "c")]), [(4, 7), (None, 4)])
+        self.assertEqual(self.paired([(0, "Walk Run", "a"), (1, "Walk", "b")], [(5, "Walk", "c"), (6, "Walk Run", "d")]), [(1, 5), (0, 6)])
+        self.assertEqual(self.paired([(4, "Hit", "a")], [(7, "Walk", "a")]), [(4, 7)])
+        self.assertEqual(self.paired([(0, "", "a")], []), [(0, None)])
+        self.assertEqual(self.paired([], [(0, "", "a")]), [(None, 0)])
+        # damaged ones, without a digest
+        self.assertEqual(self.paired([(0, "", ""), (1, "", ""), (2, "Walk", "")], [(1, "", ""), (0, "", "a"), (9, "Walk", "")]), [(1, 1), (0, 0), (2, 9)])
+
+    def test_the_same_data_twice(self):
+        twice = [(0, "", "a"), (1, "", "b"), (2, "", "a")]
+        self.assertEqual(self.paired(twice, twice), [(0, 0), (1, 1), (2, 2)])
+        self.assertEqual(self.paired(twice, [(2, "", "a"), (0, "", "a")]), [(2, 2), (0, 0), (1, None)])
+        self.assertEqual(self.paired(twice, [(5, "", "a"), (6, "", "a"), (7, "", "a")]), [(0, 5), (2, 6), (None, 7), (1, None)])
+        self.assertEqual(self.paired([(0, "Walk", "a"), (1, "Hit", "a")], [(5, "Hit", "a"), (6, "Walk", "a")]), [(1, 5), (0, 6)])
+
+    def pose(self, tracks, time, stay=True, step=100, keys=3, **more):
+        turns, places = animation.pose(self.moves((step, keys, [tracks]), **more), time, stay)
+        return np.round(turns, 3).tolist(), np.round(places, 3).tolist()
+
+    def test_a_bone_moves_those_that_hang_on_it(self):
+        turns, places = self.pose([(1, 2, "same", 1024), (1, 3, "same", 8192)], 0)     # a quarter about Z, and twice as wide
+        self.assertEqual(turns[2], [[0, -1, 0], [2, 0, 0], [0, 0, 1]])
+        self.assertEqual(places, [[0, 0, 0], [10, 0, 20], [15, 0, 50]])
+        self.assertEqual(self.pose([(1, 0, "same", 1024)], 0)[0][1], [[1, 0, 0], [0, 0, -1], [0, 1, 0]])
+        self.assertEqual(self.pose([(1, 1, "same", 1024)], 0)[0][1], [[0, 0, 1], [0, 1, 0], [-1, 0, 0]])
+        both = self.pose([(1, 0, "same", 1024), (1, 2, "same", 1024)], 0)[0][1]         # about X first, then about Z
+        self.assertEqual(both, [[0, 0, 1], [1, 0, 0], [0, 1, 0]])
+
+    def test_the_order_of_the_bones(self):
+        """A parent can have a higher number than one that hangs on another bone."""
+        bones = [((0, 0, 0), -1), ((1, 0, 0), 0), ((2, 0, 0), 0), ((0, 3, 0), 2), ((0, 0, 4), 3), ((5, 0, 0), 1)]
+        _, places = self.pose([(2, 2, "same", 1024)], 0, bones=bones)
+        self.assertEqual(places, [[0, 0, 0], [1, 0, 0], [2, 0, 0], [-1, 0, 0], [-1, 0, 4], [6, 0, 0]])
+
+    def test_between_two_keys(self):
+        def at(first, second, time=50):
+            m = self.moves((100, 2, [[(1, 6, "raw", first, second)]]))
+            return animation.pose(m, time)[1][1, 0]
+        self.assertEqual([at(0, 80, t) for t in (-10, 0, 25, 50, 100, 900)], [0, 0, 20, 40, 80, 80])
+        self.assertEqual(at(0, -5), -3)                             # rounded down, not towards zero
+        self.assertEqual(at(3900, 200), 3900 + 198)                 # over a full turn: the short way
+        self.assertEqual(at(200, 3900), 200 - 198)
+        self.assertEqual((at(0, 2047), at(0, 2048), at(0, -2048)), (1023, 1024, 1024))     # a half turn has one direction
+        big = self.moves((100, 2, [[(1, 6, "steps", 0, 30000, 8, 8)]]))
+        big.values[1, 1, 6] = -30000
+        self.assertEqual(animation.pose(big, 50)[1][1, 0], 30000 + ((5536 - 4096) >> 1))        # 16 bits
+        big.values[:, 1, 6] = 32700, -32636
+        self.assertEqual(animation.pose(big, 50)[1][1, 0], 32700 + 100 - 65536)
+
+    def test_the_root(self):
+        tracks = [(0, 7, "raw", -10, -30, -50), (0, 2, "raw", 0, 1000, 0)]
+        for time, way in ((0, 0), (50, -5), (100, -10), (150, -25), (200, -40), (500, -40)):
+            turns, places = self.pose(tracks, time, False, bones=[((0, 0, 0), -1)] + rooms.BONES[1:])
+            self.assertEqual(places[0], [0, way, 0], time)
+            self.assertEqual(self.pose(tracks, time)[1][0], [0, 0, 0])              # it stays
+            self.assertEqual(turns[0] == np.eye(3).tolist(), time not in (100, 150))        # no turn between two keys
+
+    def test_the_points(self):
+        build = self.build(ghoul={"moves": [(100, 1, [[(1, 2, "same", 1024)]])]})
+        who = self.ghoul(build, 1)
+        m = characters.load(build, who)
+        m.bone[8] = -1
+        points, bones = m.posed(*animation.pose(animation.load(build, who, 0, m), 0))
+        self.assertEqual(bones.round(6).tolist(), [[0, 0, 0], [10, 0, 20], [15, 0, 50]])
+        self.assertEqual(points.round(6).tolist()[2:6], [[0, 0, 40], [10, -20, 20], [10, 20, 20], [10, 0, 60]])
+        self.assertEqual(points[8].tolist(), list(rooms.CORNERS[2]))
+
+    def test_any_damage_is_a_reason(self):
+        """Bytes at random places of the file: never another error, and never a long wait."""
+        rng, start = random.Random(5), time.perf_counter()
+        moves = [rooms.WAVE, ("human", 2), (100, 40, [[(1, 0, "raw", *range(40)), (2, 1, "steps", 3, 9, *[5] * 40), (0, 2, "lines", 4, (20, 9), (20, -9))]])]
+        for mark in (rooms.MONSTER, rooms.OLD):
+            whole = rooms.character(mark=mark, moves=moves, plays=rooms.PLAYS)
+            body = drm.Drm(whole).header_size
+            build = self.build(ghoul={}, human={**self.HUMAN, "mark": mark})
+            model, real, seen = characters.load(build, self.ghoul(build, 3)), build.read, set()
+            for _ in range(500):
+                data = bytearray(whole)
+                for _ in range(rng.choice((1, 1, 3, 20))):
+                    data[rng.randrange(body, len(data))] = rng.choice((0, 1, 0x7F, 0x80, 0xFF, rng.randrange(256)))
+                build.read = lambda path, unit=None: bytes(data) if "ghoul" in path else real(path, unit)       # noqa: B023
+                try:
+                    found = animation.clips(build, self.ghoul(build, 3))
+                except characters.CharacterError:
+                    continue
+                for c in found:
+                    try:
+                        m = animation.load(build, self.ghoul(build, 3), c.number, model)
+                        self.assertTrue(np.isfinite(model.posed(*animation.pose(m, 130, False))[0]).all())
+                        seen.add("good")
+                    except characters.CharacterError:
+                        seen.add("bad")
+            self.assertEqual(seen, {"good", "bad"})
+        self.assertLess(time.perf_counter() - start, 60)
+
+
+class Portrait(unittest.TestCase):
+    def draw(self, points, faces, colours, uv=0.5, image=None):
+        m = SimpleNamespace(faces=np.array(faces).reshape(-1, 3), colours=np.array(colours), uv=np.full((len(faces), 3, 2), uv),
+                            image=np.full((1, 1, 4), 255, "u1") if image is None else image)
+        return portrait.draw(np.array(points, float), m, 40)
+
+    FRONT = [(-20, 0, 0), (20, 0, 0), (0, 0, 40)]
+
+    def test_the_front_and_not_the_back(self):
+        front = self.draw(self.FRONT, [(0, 1, 2)], [(100, 64, 0)])
+        self.assertGreater((front[..., 3] == 255).sum(), 200)
+        self.assertEqual({tuple(c) for c in front[front[..., 3] > 0].tolist()}, {(255, 191, 0, 255)})          # it is brighter than the model
+        self.assertFalse(front[0].any() or front[-1].any())             # an empty edge
+        self.assertTrue(front[30, 20].any() and not front[8, 8].any())  # wide below, narrow above
+        self.assertFalse(self.draw(self.FRONT, [(0, 2, 1)], [(128, 128, 128)]).any())
+        self.assertFalse(self.draw(self.FRONT, [], np.zeros((0, 3), int)).any())
+
+    def test_what_is_nearer_hides_the_rest(self):
+        points = self.FRONT + [(x, y - 5, z) for x, y, z in self.FRONT]
+        front, back = (3, 4, 5), (0, 1, 2)
+        for faces in ([back, front], [front, back]):
+            colours = [(128, 0, 0) if f[0] == 3 else (0, 128, 0) for f in faces]
+            self.assertEqual(self.draw(points, faces, colours)[25, 20, :3].tolist(), [255, 0, 0])
+
+    def test_a_clear_texel(self):
+        image = np.zeros((1, 2, 4), "u1")
+        image[0, 1] = 9, 9, 9, 255
+        self.assertFalse(self.draw(self.FRONT, [(0, 1, 2)], [(128, 128, 128)], (0.25, 0.5), image).any())
+        self.assertEqual(self.draw(self.FRONT, [(0, 1, 2)], [(128, 128, 128)], (0.75, 0.5), image).max(0).max(0).tolist(), [13, 13, 13, 255])
 
 
 JULY_14 = (1999, 7, 14)

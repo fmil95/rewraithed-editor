@@ -1,6 +1,6 @@
 # Viewer library
 
-Reads rooms from every version of the game. The [level viewer](../blender/README.md#the-viewer) draws them.
+Reads rooms and characters from every version of the game. The [level viewer](../blender/README.md#the-viewer) draws them.
 It needs Python with numpy. It never changes a file of the game.
 
 ## Command line
@@ -37,6 +37,14 @@ room.positions["spectral"][room.faces[room.drawn]]      # corners of the faces t
 room.uv(), room.atlas.image                             # their UVs, and the picture
 [e.label for e in room.elements]
 [e.script for e in room.elements if e.kind == "event"]
+
+from viewer import animation, characters
+
+found = {c.name: c for c in characters.find(build) if c}
+model = characters.load(build, found["kain"])
+moves = animation.load(build, found["kain"], 1, model)
+points, bones = model.posed(*animation.pose(moves, 250))        # after a quarter of a second
+model.rest()[0][model.faces], model.uv, model.image     # corners of the faces, their UVs, and the picture
 ```
 
 | file | what it does |
@@ -50,10 +58,13 @@ room.uv(), room.atlas.image                             # their UVs, and the pic
 | `world.py` | finds the place of each room on one map of the whole game, and the doorways that do not meet there |
 | `joined.py` | joins the rooms of a map to a few large meshes, in a process of its own |
 | `picture.py` | writes a picture as a `.png` |
-| `atlas.py` | packs a room's textures into one picture |
+| `atlas.py` | packs the textures of a room or a character into one picture |
 | `elements.py` | lists what is in a room, with places, values and links |
 | `scripts.py` | reads the events of a room, and writes their scripts as text |
 | `compare.py` | finds what changed between two versions of a room |
+| `characters.py` | `find()` lists the characters of a build, `load()` reads a model of one, `compare()` finds what changed between two |
+| `animation.py` | `clips()` lists the animations of a character, `load()` reads one, `pose()` is where the bones are at a time, `pairs()` finds the same animations in two versions |
+| `portrait.py` | draws a small picture of a character |
 
 ## Tests
 
@@ -63,4 +74,6 @@ blender -b --factory-startup -P tests/blender_viewer.py
 blender -b --factory-startup -P tests/blender_settings.py
 ```
 
-The tests build their own invented rooms (`tests/rooms.py`). Never add game data to this repository.
+`blender_viewer.py -- rooms`, `-- characters` and `-- animations` run one part of it, so that all can run at the same time.
+
+The tests build their own invented rooms and characters (`tests/rooms.py`). Never add game data to this repository.

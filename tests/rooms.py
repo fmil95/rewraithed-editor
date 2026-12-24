@@ -120,7 +120,7 @@ class July:
     stream_id = 0xF8
     terrain = 0x54
     fields = {"morph": 0x3C, "colours": 0x40, "trees": 0x44, "tree": 0x48, "signals": 0x50}
-    effects, cameras, loaded, water, events, plan, sounds = 0x8, 0x58, 0xBC, 0xC4, 0xDC, 0xE0, 0xE8
+    effects, cameras, objects, loaded, water, events, plan, sounds = 0x8, 0x58, 0x8C, 0xBC, 0xC4, 0xDC, 0xE0, 0xE8
     texture, intro = 12, 0x4C
     lost = ()                       # signals that July does not have: (kind, words)
     stream, end, camera, shake = 18, 15, 3, 13
@@ -138,7 +138,7 @@ class April(July):
 class February(April):
     level, version, version_at, name, numbers, block, signals = 0x170, 0x3C204129, 0xE0, 0x90, 0x70, None, 0xC8
     stream_id = 0xE8
-    effects, cameras, loaded, water, events, plan = 0x8, 0x50, 0xB4, 0xBC, 0xD4, 0xD8
+    effects, cameras, objects, loaded, water, events, plan = 0x8, 0x50, 0x84, 0xB4, 0xBC, 0xD4, 0xD8
     texture, intro = 16, 0x50
     lost = ((67, 2), (69, 1), (70, 1), (34, 0))
 
@@ -146,7 +146,7 @@ class February(April):
 class February16(February):
     level, version, version_at, name, numbers, signals = 0x174, 0x3C204131, 0xE4, 0x94, 0x74, 0xCC
     stream_id = 0xEC
-    effects, cameras, loaded, water, events, plan = 0x8, 0x54, 0xB8, 0xC0, 0xD8, 0xDC
+    effects, cameras, objects, loaded, water, events, plan = 0x8, 0x54, 0x88, 0xB8, 0xC0, 0xD8, 0xDC
     intro = 0x4C
 
 
@@ -168,10 +168,11 @@ def crm():
 
 
 def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=(), intros=INTROS, build="july",
-        move=(0, 0, 0), vertices=None, faces=FACES, textures=TEXTURES, short=0, events=EVENTS, paths=PATHS, sound=False):
+        move=(0, 0, 0), vertices=None, faces=FACES, textures=TEXTURES, short=0, events=EVENTS, paths=PATHS, sound=False,
+        objects=()):
     """The room's level file. `at`: how far its doorway is moved. `more`: doorways
     without trigger faces, (door, to, at). `move`: how far all of it is moved.
-    `short`: bytes that are missing at the end of the Level."""
+    `short`: bytes that are missing at the end of the Level. `objects`: those that it loads."""
     b = BUILDS[build]
     f = Image(b.level - short)
     pack = lambda fmt, *v: struct.pack("<" + fmt, *v)       # noqa: E731
@@ -230,6 +231,8 @@ def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=
                 f.point(multi + 4, turns)
             f.point(placed + b.intro * i + link + 0x38, multi)
 
+    if objects:
+        f.point(b.objects, f.add(b"".join(map(_name, objects)) + b"\xFF" * 16))
     struct.pack_into("<i", f.body, b.plan, len(PLAN))
     f.point(b.plan + 4, f.add(b"".join(pack("4h", *away(p), number) for p, number in PLAN)))
     if sound:
@@ -305,6 +308,122 @@ def _events(f, field, events, pack):
                     code = f.add(pack("HHI", len(row), 0, 0))
                     f.point(code + 4, f.add(pack("%dh" % len(row), *row)))
                     f.point(at + 4 * j, code)
+
+
+# --- an invented character ------------------------------------------------------
+
+MONSTER, RAZIEL = 0xACE00065, 0x00BB0631        # the first word of their data
+BONES = [((0, 0, 100), -1), ((10, 0, 20), 0), ((0, -5, 30), 1)]                 # place in the parent's space, parent
+CORNERS = [(-20, 0, 0), (20, 0, 0), (0, 0, 40)]                                 # of a bone's own triangle, in its space
+PLAIN = (200, 100, 50)
+# corners, number in TEXTURES or a colour. A bone has its three vertices, in order. These look to the front (-Y)
+BODY = [(0, 1, 2, 0), (3, 4, 5, 2), (6, 7, 8, PLAIN), (0, 1, 5, 1), (1, 3, 8, 3)] + [(i, i + 3, 8 - i, 4) for i in range(2)] + \
+    [(0, i, 8, 4) for i in (4, 5, 7)]
+SKIN = [(128, 128, 128), (128, 128, 128), (64, 128, 255), (128, 128, 128), (128, 128, 128)]      # each texture's own colour
+
+
+# The mark of a monster in each build -> where its data has its counts, its lists, and in a kind the count of its sections
+MONSTERS = {0xACE0005B: (0x27, 0x30, 0x29), 0xACE0005C: (0x2B, 0x34, 0x2A), 0xACE00060: (0x2B, 0x34, 0x2A),
+            0xACE00062: (0x2B, 0x34, 0x2A), 0xACE00065: (0x28, 0x30, 0x2A)}
+OLD, OLD_RAZIEL = 0xACE0005B, 0x00BB0628                    # February 4
+# An animation: ms from key to key, keys, and for each section of the body its tracks: (bone, value 0 to 8, kind, numbers).
+# Or the object that lends it, and its number there
+WAVE = 100, 3, [[(0, 7, "raw", 0, -30, -50), (1, 0, "same", 1024)], [(2, 2, "lines", 100, (2, -50)), (2, 6, "steps", 1, 0, 4, 12, 0)]]
+# What a monster plays: the rows (a clip for each section), the row of each role, of each attack and of each idle
+PLAYS = {"rows": [(0, 0), (1, 2), (3, -1)], "roles": {2: 1, 10: 0, 3: 0, 5: 7}, "attacks": [2, 1], "idles": [1, 0], "sections": 2}
+
+
+def _track(kind, *numbers):
+    words = [n & 0xFFFF for n in numbers if isinstance(n, int)]
+    if kind == "same":
+        words = [0x2000] + words
+    elif kind == "steps":               # the first step's place in the table, the value before the first key, 4 bits for each key
+        index, start, *bits = words
+        words = [0x4000 | index, start] + [sum(n << 4 * i for i, n in enumerate(bits[at:at + 4])) for at in range(0, len(bits), 4)]
+    elif kind == "lines":               # the first value, then (keys, how far) for each line
+        lines = [keys << 11 | way & 0x7FF for keys, way in numbers[1:]]
+        words = [0x6000 | 1 + len(lines), words[0]] + lines
+    return struct.pack("<%dH" % len(words), *words)
+
+
+def _clip(f, clip, bones, old):
+    """An animation in the file. Its sections are one behind the other."""
+    if isinstance(clip[0], str):
+        name, number = clip
+        if old:
+            at = f.add(struct.pack("<Iii", 0x0FACE0FF, number, 0))
+            f.point(at + 8, f.add(name.encode() + b"\0"))
+            return at
+        return f.add(struct.pack("<Ih", 0x0FACE0FF, number) + name.encode() + b"\0")
+    step, keys, sections = clip
+    head = struct.pack("<H3B7x4x", keys, len(sections), 20, step // 20) if old else \
+        struct.pack("<4BHh8x4x", len(sections), 33, 33, 33, keys, step)
+    has = {(bone, value) for tracks in sections for bone, value, *_ in tracks}
+    kinds, width = [k for k in range(3) if any(value // 3 == k for _, value in has)], (3 * bones + 7) // 8
+    flags = bytes([sum(1 << k for k in kinds)]) + b"".join(
+        sum(1 << 3 * bone + value % 3 for bone, value in has if value // 3 == k).to_bytes(width, "little") for k in kinds)
+    at = f.add(head + bytes(4 * len(sections)) + flags)
+    data, starts = b"", []
+    for tracks in sections:
+        starts.append(len(data))
+        data += b"".join(_track(*track) for _, _, *track in sorted(tracks, key=lambda t: t[:2]))
+    data = f.add(data)
+    for i, start in enumerate(starts):
+        f.point(at + len(head) + 4 * i, data + start)
+    return at
+
+
+def _plays(f, data, mark, rows, roles, attacks, idles, sections):
+    counts, lists, count = MONSTERS[mark]
+    struct.pack_into("<b", f.body, data + counts, 1)
+    struct.pack_into("<b", f.body, data + counts + 2, len(attacks))
+    struct.pack_into("<2b", f.body, data + counts + 4, len(rows), len(idles))
+    kind = f.add(bytes(0x54))
+    f.body[kind + count] = sections
+    f.point(kind, f.add(bytes(roles.get(i, 0xFF) for i in range(46))))
+    kinds = f.add(bytes(4))
+    f.point(kinds, kind)
+    for at, block in ((0, kinds), (8, f.add(b"".join(bytes(0x1B) + bytes([row] + [9] * 4) for row in attacks))),
+                      (0x10, f.add(b"".join(bytes(12) + struct.pack("<4b", *(*row, -1, -1, -1)[:4]) for row in rows))),
+                      (0x14, f.add(b"".join(bytes([row, 9, 9, 9]) for row in idles)))):
+        f.point(data + lists + at, block)
+
+
+def character(mark=MONSTER, bones=BONES, bodies=(BODY, BODY[:3]), clips=2, moves=(), plays=None):
+    """An object's file with a model for each of `bodies`. `mark`: None for an object without data. `clips`: how many
+    animations it says that it has. `moves`: they are there too, see WAVE. `plays`: see PLAYS."""
+    f = Image(0x4C)
+    pack = lambda fmt, *v: struct.pack("<" + fmt, *v)       # noqa: E731
+    struct.pack_into("<hh", f.body, 0x08, len(bodies), len(moves) or clips)
+    models = f.add(bytes(4 * len(bodies)))
+    f.point(0x0C, models)
+    if mark is not None:
+        data = f.add(pack("I", mark) + bytes(0x50 if plays else 0))
+        f.point(0x1C, data)
+        if plays:
+            _plays(f, data, mark, **plays)
+    if moves:
+        entries = f.add(bytes(4 * len(moves)))
+        f.point(0x10, entries)
+        for i, clip in enumerate(moves):
+            if clip:
+                f.point(entries + 4 * i, _clip(f, clip, len(bones), mark in (OLD, OLD_RAZIEL)))
+    for i, faces in enumerate(bodies):
+        model = f.add(bytes(0x38))
+        f.point(models + 4 * i, model)
+        lists = (0x00, 3 * len(bones), b"".join(pack("4h", *c, 0) for _ in bones for c in CORNERS)), \
+            (0x10, len(faces), b"".join(pack("3HBB4B", *face, 0, 5, *look, 0) if isinstance(look, tuple) else pack("3HBBI", *face, 0, 7, 0)
+                                        for *face, look in faces)), \
+            (0x18, len(bones), b"".join(pack("4h2h3hhi", 0, 0, 0, 0, 3 * n, 3 * n + 2, *at, parent, 0)
+                                        for n, (at, parent) in enumerate(bones)))
+        for field, count, data in lists:
+            struct.pack_into("<i", f.body, model + field, count)
+            f.point(model + field + 4, f.add(data))
+        first = struct.unpack_from("<I", f.body, model + 0x14)[0]
+        for n, (*_, look) in enumerate(faces):
+            if not isinstance(look, tuple):
+                f.point(first + 12 * n + 8, f.add(pack("BBHBBHBBH4B", *TEXTURES[look][:8], 0, *SKIN[look], 0x34)))
+    return f.file()
 
 
 # --- an invented Remaster -----------------------------------------------------
