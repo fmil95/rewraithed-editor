@@ -5,15 +5,17 @@ open_build(name, game folder) finds:
     <yyyy-mm-dd>            a prototype: its disc in proto/ or in a folder there, else its maps that
                             the launcher extracted (proto/<date>/areas/)
     retail                  the US release's disc in disc/
+    uncut                   the rooms that the game writes when it starts with -uncut (uncut/), and all others of the disc
     remaster                Soul Reaver 1 & 2 Remastered, where Steam has it
     lost                    the Lost Levels that the launcher converted (lost/)
     mods                    the player's edited units (mods/) in front of the disc
 
-A prototype's date is in the name of its folder or of its image, as the port's
-launcher has it. Else the disc tells it (archives.disc_date), whatever the
-folder is called. A build of folders reads what the folders lack from the disc,
-as the port does. Its units() are its own only, so a room that it lacks shows
-as absent.
+A prototype's date is the one that its disc has (archives.disc_date), whatever
+its folder and its image are called: names can be wrong. A disc without a date
+has the one in the name of its folder, else of its image. A build of folders
+reads what the folders lack from the disc, as the port does. Its units() are
+its own only, so a room that it lacks shows as absent. Uncut is a whole game,
+so it has the disc's rooms too.
 """
 
 import hashlib
@@ -104,12 +106,14 @@ def _natural(unit):
 
 class Build:
     """One build: `folders` in front of `archive` (archives.py). `loose` has files of units that the
-    archive lacks, {unit: path}, and `pages` the textures of a build without .crm files."""
+    archive lacks, {unit: path}, and `pages` the textures of a build without .crm files. `whole`: the
+    archive's units are the build's own too."""
 
-    def __init__(self, name, folders=(), archive=None, loose=None, pages=None):
+    def __init__(self, name, folders=(), archive=None, loose=None, pages=None, whole=False):
         self.name = name
         self.folders = [f for f in folders if os.path.isdir(f)]
         self.archive, self.loose, self.pages = archive, loose or {}, pages
+        self.whole = whole or not self.folders
         self._units = self._numbers = self._levels = None
 
     def close(self):
@@ -119,8 +123,8 @@ class Build:
 
     def units(self):
         if self._units is None:
-            found = _folder_units(self.folders[0]) if self.folders else {u for u, _ in self._archive_levels()}
-            self._units = sorted(found.union(self.loose), key=_natural)
+            found = {u for u, _ in self._archive_levels()} if self.whole else set()
+            self._units = sorted(found.union(self.loose, *map(_folder_units, self.folders)), key=_natural)
         return self._units
 
     def _archive_levels(self):
@@ -216,7 +220,7 @@ def _prototypes(game):
             continue
         date = _disc_date(image)
         if date is not None:
-            date = _name_date(name) or _name_date(os.path.basename(image)) or date
+            date = date or _name_date(name) or _name_date(os.path.basename(image))
         if date:
             found.setdefault(date, image)
         else:
@@ -287,6 +291,8 @@ def places(game, remaster=""):
     retail, new, lost = _image(here("disc")), remaster_folder(remaster), here("lost")
     if retail:
         out.append(("retail", retail))
+        if os.path.isfile(here("uncut", "index.txt")):      # the game writes it last
+            out.append(("uncut", here("uncut")))
     if new:
         out.append(("remaster", new))
     if os.path.isfile(os.path.join(lost, "index.txt")):
@@ -311,4 +317,4 @@ def open_build(name, game, remaster=""):
     if os.path.isfile(place):
         return Build(name, archive=archives.open_disc(place))
     image = _image(os.path.join(game, "disc")) or _prototypes(game)[0].get(JULY_GAME)
-    return Build(name, [place], archives.open_disc(image) if image else None)
+    return Build(name, [place], archives.open_disc(image) if image else None, whole=name == "uncut")

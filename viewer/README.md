@@ -18,12 +18,13 @@ python -m viewer compare city9 1999-04-14 1999-07-14 --game C:\Games\Rewraithed
 |---|---|
 | `retail` | the disc image in `disc` |
 | a date, like `1999-02-04` | a prototype's disc image in `proto`, or in any folder there. Else the maps that the launcher extracted to `proto/<date>/areas` |
+| `uncut` | `uncut`, which the game writes when it starts with `-uncut`. All other rooms are the disc's |
 | `remaster` | Steam's libraries, or the folder in `REWRAITHED_REMASTER` |
 | `lost`, `mods` | the folders with these names |
 
-A prototype's date comes from the name of its folder or image. Without one there, the library reads it from the disc.
+A prototype's date comes from its disc, whatever its folder and image are called. If the disc has none, the library takes it from the name of the folder or image.
 
-It does not read the prototypes of January 23, February 16 and May 12, 1999 yet.
+It does not read the prototype of January 23, 1999 yet.
 
 ## From Python
 
@@ -43,10 +44,11 @@ room.uv(), room.atlas.image                             # their UVs, and the pic
 | `sources.py` | finds your builds, their units and files |
 | `areas.py` | sorts rooms into the areas of the game |
 | `archives.py` | reads files from a `BIGFILE.DAT`, and the Remaster's texture pages |
-| `layouts.py` | puts February and April levels into July's layout |
+| `layouts.py` | puts February, April and May levels into July's layout |
 | `signals.py` | reads lists of signals, with each build's own numbers |
 | `scene.py` | `load_room()` reads a room in both realms. `join()` adds the rooms behind its doorways |
 | `world.py` | finds the place of each room on one map of the whole game, and the doorways that do not meet there |
+| `joined.py` | joins the rooms of a map to a few large meshes, in a process of its own |
 | `picture.py` | writes a picture as a `.png` |
 | `atlas.py` | packs a room's textures into one picture |
 | `elements.py` | lists what is in a room, with places, values and links |

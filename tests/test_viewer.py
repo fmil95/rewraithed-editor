@@ -8,6 +8,7 @@ import random
 import struct
 import sys
 import tempfile
+import time
 import unittest
 import zlib
 
@@ -17,13 +18,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 
 import rooms  # noqa: E402
-from viewer import archives, areas, atlas, compare, elements, layouts, picture, scene, scripts, signals, sources, world  # noqa: E402
+from viewer import archives, areas, atlas, compare, elements, joined, layouts, picture, scene, scripts, signals, sources, world  # noqa: E402
 import disc  # noqa: E402
 import drm  # noqa: E402
 import textures  # noqa: E402
 
 os.environ["REWRAITHED_REMASTER"] = os.path.join(HERE, "nowhere")     # not the one that Steam has
-OLD = ("february", "april")
+OLD = tuple(b for b in rooms.BUILDS if b != "july")
 
 
 def read(**kw):
@@ -398,21 +399,41 @@ class OldLayouts(unittest.TestCase):
             self.assertEqual({e.kind for e in room.elements}, set(elements.KINDS) - {"sound"})
 
     def test_a_field_that_the_file_does_not_have(self):
-        source = layouts.read(rooms.drm(build="february"), rooms.crm())
-        april = layouts.read(rooms.drm(build="april"))
-        # each part of the Level at its first and last word: how far July's is behind the old one
-        for level, back, places in ((source, 0, (0, 0x44)), (source, 8, (0x50, 0x58, 0x98, 0xA4, 0xE4)), (source, 16, (0xF0, 0x17C)),
-                                    (april, 0, (0, 0xE4)), (april, 8, (0xF0, 0x17C))):
-            for at in places:
-                self.assertEqual(level.origin(at), at - back, hex(at))
-        for level, new in ((source, (0x48, 0x54, 0x9C, 0xEC, 0x180)), (april, (0xE8, 0x180))):      # what July has more
-            self.assertEqual([level.origin(at) for at in new], [None] * len(new))
+        # each part of the Level at its first and last word: how far July's is behind the old one. None: only July has it
+        for build, parts in (
+                ("february", {0: (0, 0x44), 8: (0x50, 0x58, 0x98, 0xA4, 0xE4), 16: (0xF0, 0x17C), None: (0x48, 0x54, 0x9C, 0xEC, 0x180)}),
+                ("february 16", {0: (0, 0x48), 4: (0x50, 0x58, 0x98, 0xA4, 0xE4), 12: (0xF0, 0x17C), None: (0x4C, 0x54, 0x9C, 0xEC, 0x180)}),
+                ("april", {0: (0, 0xE4), 8: (0xF0, 0x17C), None: (0xE8, 0x180)})):
+            level = layouts.read(rooms.drm(build=build), rooms.crm())
+            for back, places in parts.items():
+                for at in places:
+                    self.assertEqual(level.origin(at), None if back is None else at - back, (build, hex(at)))
 
     def test_a_level_that_is_shorter_than_its_struct(self):
         whole, short = (drm.Drm(layouts.read(rooms.drm(build="february", short=n), rooms.crm()).data) for n in (0, 4))
         self.assertEqual(bytes(short.body[0x17C:0x180]), bytes(4))      # not the first bytes of what is behind it
         self.assertEqual(whole.ptr(0x98) - 0x188, short.ptr(0x98) - 0x188 + 4)
         self.assertEqual(things(read(build="february", short=4)), things(read()))
+
+    def test_the_terrain_of_an_old_level(self):
+        # July's Terrain at its first and last words, and where the file has them. February's first two mean something else
+        for build, first, last in (("february", None, 0x58), ("february 16", None, 0x58), ("april", 0, 0x58), ("may", 0, 0x58)):
+            data = rooms.drm(build=build)
+            source, at = layouts.read(data, rooms.crm()), drm.Drm(data).ptr(0)
+            new = drm.Drm(source.data).ptr(0)
+            self.assertEqual((source.origin(new), source.origin(new + 0x50)), (None if first is None else at + first, at + last), build)
+
+    def test_a_level_that_the_launcher_has_converted(self):
+        data = bytearray(rooms.drm())
+        for layout in layouts.LAYOUTS:                                  # its version word is still the prototype's
+            struct.pack_into("<I", data, 2048 + layouts.VERSION, layout.version)
+            room = scene.from_files("test1", "tests", bytes(data), rooms.crm())
+            self.assertEqual((things(room), room.problems), (things(read()), []), layout.build)
+
+    def test_the_sounds_of_may(self):
+        room = read(build="may", sound=True)
+        self.assertEqual(things(room), things(read(sound=True)))
+        self.assertEqual([e.key for e in room.elements if e.kind == "sound"], ["sound:%d" % rooms.SOUND[0]])
 
     def test_a_file_whose_length_is_not_a_multiple_of_four(self):
         for build in OLD:
@@ -434,7 +455,8 @@ class OldLayouts(unittest.TestCase):
 
 class Signals(unittest.TestCase):
     def test_each_build_has_its_own_numbers(self):
-        for build, table in (("july", signals.JULY), ("april", signals.APRIL), ("february", signals.FEBRUARY)):
+        for build, table in (("july", signals.JULY), ("may", signals.APRIL), ("april", signals.APRIL),
+                             ("february 16", signals.FEBRUARY), ("february", signals.FEBRUARY)):
             form, source = rooms.BUILDS[build], layouts.read(rooms.drm(build=build), rooms.crm())
             d = drm.Drm(source.data)
             self.assertIs(source.signals, table)
@@ -482,9 +504,10 @@ class Damage(unittest.TestCase):
         self.assertTrue(any("vertex" in p for p in room.problems))
 
     def test_any_damage_is_a_room_error_or_a_room(self):
-        for build, times in (("july", 600), ("april", 300), ("february", 300)):
+        for build in rooms.BUILDS:
+            times = 600 if build == "july" else 300
             with self.subTest(build):
-                self.assertGreater(self.damage(rooms.drm(build=build, sound=build == "july"), times), times // 6)
+                self.assertGreater(self.damage(rooms.drm(build=build, sound=build in ("may", "july")), times), times // 6)
         # each reader has met a damaged room, and the rest of that room was still there
         self.assertLessEqual({"path", "event", "sounds", "plan markers", "effects", "camera keys", "trigger lists", "face"}, self.met)
 
@@ -579,6 +602,27 @@ class Sources(unittest.TestCase):
         self.assertEqual(scene.load_room(build, "test7").portals[0].MSignalID, rooms.DOOR)
         self.assertEqual(self.open("retail").read_unit("test1"), rooms.drm("test1"))
 
+    def test_uncut_is_the_disc_with_the_games_own_rooms(self):
+        g = self.game
+        g.add("uncut", "test1", door=9)
+        g.add("uncut", "test9")
+        g.file("uncut", "index.txt")
+        self.assertEqual(sources.builds(g.path), [])                        # its other rooms are the disc's
+        g.file("disc", "game.bin", data=image({"test1": rooms.drm("test1"), "test7": rooms.drm("test7")}))
+        g.add("lost", "test3")
+        g.file("lost", "index.txt")
+        self.assertEqual(sources.places(g.path)[1], ("uncut", os.path.join(g.path, "uncut")))
+        self.assertEqual(sources.builds(g.path), ["retail", "uncut", "lost"])
+        retail, uncut = self.open("retail"), self.open("uncut")
+        self.assertEqual(uncut.units(), ["test1", "test7", "test9"])
+        self.assertEqual(scene.load_room(uncut, "test1").portals[0].MSignalID, 9)
+        self.assertEqual(uncut.digest("test7"), retail.digest("test7"))
+        self.assertNotEqual(uncut.digest("test1"), retail.digest("test1"))
+        self.assertIsNone(uncut.digest("test3"))
+        self.assertEqual(uncut.unit_name(disc.hash_unit("test9")), "test9")
+        os.rename(os.path.join(g.path, "uncut", "index.txt"), os.path.join(g.path, "uncut", "index.old"))
+        self.assertEqual(sources.builds(g.path), ["retail", "lost"])        # a start of the game broke off
+
     def test_the_name_of_a_room_from_its_number(self):
         self.game.file("disc", "game.bin", data=image({"test7": rooms.drm("test7")}))
         self.game.add("lost", "test1")
@@ -594,6 +638,8 @@ class Sources(unittest.TestCase):
         self.game.file("proto", "one", "game.img", data=flat_image(flat))
         self.game.file("proto", "two", "game.bin", data=image({"test3": rooms.drm("test3", build="april")}, (1999, 4, 14)))
         self.game.file("proto", "three", "game.bin", data=image({"test4": rooms.drm("test4")}))
+        self.game.file("proto", "nine", "game.img", data=flat_image({disc.level_path("test8"): rooms.drm("test8", build="february 16")}, (1999, 2, 16)))
+        self.game.file("proto", "ten", "game.img", data=image({"test9": rooms.drm("test9", build="may")}, (1999, 5, 12)))
         unknown = bytearray(rooms.drm("test5"))
         struct.pack_into("<I", unknown, 2048 + layouts.VERSION, 0x3C204130)
         self.game.file("proto", "four", "game.bin", data=image({"test5": bytes(unknown)}))
@@ -601,9 +647,9 @@ class Sources(unittest.TestCase):
         self.game.file("proto", "six", "readme.txt")
         self.game.file("proto", "seven", "game.bin", data=image({"test4": rooms.drm("test4")}, (1900, 0, 0)))
         self.game.file("proto", "eight", "game.bin", data=image({"test4": rooms.drm("test4")}, (1980, 1, 1)))      # an unset clock
-        self.assertEqual(sources.builds(self.game.path), ["1999-02-04", "1999-04-14", "1999-07-14"])
+        self.assertEqual(sources.builds(self.game.path), ["1999-02-04", "1999-02-16", "1999-04-14", "1999-05-12", "1999-07-14"])
         self.assertEqual(sources.unsupported(self.game.path), ["eight", "five", "four", "seven"])       # seven has no date
-        for name, unit in (("1999-02-04", "test1"), ("1999-04-14", "test3"), ("1999-07-14", "test4")):
+        for name, unit in (("1999-02-04", "test1"), ("1999-02-16", "test8"), ("1999-04-14", "test3"), ("1999-05-12", "test9"), ("1999-07-14", "test4")):
             self.assertEqual(self.open(name).units(), [unit])
         room = scene.load_room(self.open("1999-02-04"), "test1")
         self.assertEqual((things(room), room.problems), (things(read()), []))
@@ -613,16 +659,18 @@ class Sources(unittest.TestCase):
         self.assertIsNone(self.open("1999-02-04").unit_name(5))
 
     def test_the_date_of_a_prototype(self):
-        g, day = self.game, lambda *date: image({"test1": rooms.drm("test1")}, date)        # noqa: E731
-        g.file("proto", "1999-06-18", "1999-06-16.bin", data=day(1999, 6, 17))              # a folder's name says it better
-        g.file("proto", "Legacy of Kain - Soul Reaver (Jul 8, 1999 prototype)", "game.bin", data=day(1999, 7, 7))
-        g.file("proto", "x", "KAIN2 May 12, 1999.img", data=day(1999, 5, 11))               # then the image's
-        g.file("proto", "Mayor 12, 199", "game.img", data=day(1999, 1, 23))                 # that is no date
-        g.file("proto", "loose.bin", data=day(1999, 2, 16))                                 # it has no folder
-        want = [("1999-01-23", "Mayor 12, 199/game.img"), ("1999-02-16", "loose.bin"), ("1999-05-12", "x/KAIN2 May 12, 1999.img"),
-                ("1999-06-18", "1999-06-18/1999-06-16.bin"),
-                ("1999-07-08", "Legacy of Kain - Soul Reaver (Jul 8, 1999 prototype)/game.bin")]
-        want = [(date, os.path.join(g.path, "proto", *place.split("/"))) for date, place in want]
+        g, none, want = self.game, (1900, 0, 0), []
+        for date, place, day in (
+                ("1999-02-16", "loose.bin", (1999, 2, 16)),                                 # it has no folder
+                ("1999-05-12", "x/KAIN2 May 12, 1999.img", none),                           # no date and no folder's name: the image's
+                ("1999-06-12", "1999-06-01/game (Beta 1999-06-21).img", (1999, 6, 12)),     # the disc says it better than both names
+                ("1999-06-18", "1999-06-18/1999-06-16.bin", none),                          # it has none: then the folder's name
+                ("1999-07-08", "Legacy of Kain - Soul Reaver (Jul 8, 1999 prototype)/game.bin", none),
+                (None, "Mayor 12, 199/game.img", none)):                                    # that is no date
+            g.file("proto", *place.split("/"), data=image({"test1": rooms.drm("test1")}, day))
+            if date:
+                want.append((date, os.path.join(g.path, "proto", *place.split("/"))))
+        self.assertEqual(sources.unsupported(g.path), ["Mayor 12, 199"])
         self.assertEqual(sources.prototypes(g.path), want)
         g.file("disc", "game.bin", data=image({"test1": rooms.drm("test1")}))
         g.add("lost", "test3")
@@ -633,7 +681,7 @@ class Sources(unittest.TestCase):
 
     def test_a_disc_and_the_maps_that_the_launcher_made_of_it(self):
         g = self.game
-        g.file("proto", "1999-06-18", "game.bin", data=image({"test1": rooms.drm("test1", door=6)}, (1999, 6, 18)))
+        g.file("proto", "Beta 1999-06-21", "game.bin", data=image({"test1": rooms.drm("test1", door=6)}, (1999, 6, 18)))
         for date in ("1999-06-18", "1999-01-23"):
             g.add("proto/%s/areas" % date, "test1", door=9)
             g.file("proto", date, "areas", "index.txt")
@@ -976,6 +1024,117 @@ class Pictures(unittest.TestCase):
         self.assertTrue((bare.uv() == whole.uv()).all() and (bare.positions["spectral"] == whole.positions["spectral"]).all())
 
 
+class Joined(unittest.TestCase):
+    """joined.py: rooms as one mesh with one picture."""
+
+    PLACES = {"test1": (0, 0, 0), "test2": (500, -20, 6), "test3": (-900, 70000, 1)}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.game = Game(folder.name)
+        for unit in self.PLACES:
+            self.game.add("lost", unit, door=6)
+            self.game.file("lost", "kain2", "area", "test", "bin", unit + ".crm", data=rooms.crm())
+        self.game.file("lost", "index.txt")
+        self.build = sources.open_build("lost", folder.name)
+
+    def corners(self, points, faces, uv, colours, image):
+        """Place, light and texel of the three corners of each face."""
+        h, w = image.shape[:2]
+        at = (uv.reshape(-1, 3, 2) * (w, h)).astype(int)
+        texels = image[h - 1 - at[..., 1], at[..., 0]]
+        return np.concatenate([points[faces], colours[faces], texels], 2).astype(int).tolist()
+
+    def test_a_part_looks_like_its_rooms(self):
+        for realm in scene.REALMS:
+            found = [(scene.load_room(self.build, u, elements=False), np.array(p)) for u, p in self.PLACES.items()]
+            points, faces, uv, colours, room, image = joined.join(found, realm)
+            want = []
+            for i, (r, place) in enumerate(found):
+                want += self.corners(r.positions[realm] + place, r.faces[r.drawn], r.uv(), r.colours[realm], r.atlas.image)
+                self.assertEqual(int((room == i).sum()), int(r.drawn.sum()))
+            self.assertEqual(self.corners(points, faces, uv, colours, image), want)
+            self.assertEqual(room.tolist(), sorted(room.tolist()))
+
+    def test_a_room_without_textures_or_without_faces(self):
+        here = np.zeros(3, int)
+        plain, other = scene.from_files("test1", "tests", rooms.drm()), scene.load_room(self.build, "test2")
+        points, faces, uv, colours, room, image = joined.join([(plain, here), (other, here)], "material")
+        texels = np.array(self.corners(points, faces, uv, colours, image))[room == 0][..., 6:]
+        self.assertEqual(np.unique(texels).tolist(), [255])
+        plain.texture[:] = -1
+        self.assertEqual(set(joined.join([(plain, here), (other, here)], "material")[4].tolist()), {1})
+        _, faces, uv, *_ = joined.join([(plain, here)], "material")
+        self.assertEqual((faces.shape, uv.shape), ((0, 3), (0, 2)))
+
+    def jobs(self, *jobs):
+        return [[(u, self.PLACES[u]) for u in units] for units in jobs]
+
+    def test_a_part_ends_when_its_picture_is_large(self):
+        def parts(*jobs, **kw):
+            found = list(joined.read(self.build, self.jobs(*jobs), "material", **kw))
+            return [p and (p.job, p.units) for p in found]
+        self.assertEqual(parts(["test1", "test2"], ["test3"]), [None, (0, ["test1", "test2"]), (1, ["test3"])])
+        texels = scene.load_room(self.build, "test1").atlas.image.size // 4
+        three = ["test1", "test2", "test3"]
+        self.assertEqual(parts(three, most=texels), [None, (0, three[:2]), (0, three[2:])])
+        self.assertEqual(parts(three, most=texels - 1), [(0, [u]) for u in three])
+        self.assertEqual(parts(three + three[:1], most=texels), [None, (0, three[:2]), None, (0, ["test3", "test1"])])
+
+    def test_a_room_that_cannot_be_read_is_not_in_the_part(self):
+        self.game.file("lost", "kain2", "area", "test", "bin", "test2.drm", data=b"broken")
+        for units, there in ((["test1", "test2", "test3"], ["test1", "test3"]), (["test1", "test2"], ["test1"]), (["test2"], [])):
+            part, = [p for p in joined.read(self.build, self.jobs(units), "material") if p]
+            self.assertEqual((part.units, list(part.lost)), (there, ["test2"]))
+            self.assertIn("test2", part.lost["test2"])
+
+    def helper(self, *jobs, python=sys.executable, build="lost"):
+        helper = joined.Helper(python, build, self.game.path, "", self.jobs(*jobs), "spectral")
+        self.addCleanup(helper.close)
+        return helper
+
+    def parts(self, helper):
+        end = time.monotonic() + 60
+        for part in helper:
+            self.assertLess(time.monotonic(), end)
+            if part:
+                yield part
+            else:
+                time.sleep(0.005)
+
+    def test_the_helper_makes_the_same_parts(self):
+        jobs = ["test1", "test2"], ["test3"]
+        got = list(self.parts(self.helper(*jobs)))
+        want = [p for p in joined.read(self.build, self.jobs(*jobs), "spectral") if p]
+        self.assertEqual(len(got), 2)
+        for a, b in zip(got, want):
+            self.assertEqual((a.job, a.units, a.lost, a.size), (b.job, b.units, b.lost, b.size))
+            for name in ("points", "faces", "uv", "colours", "room"):
+                self.assertEqual(getattr(a, name).tolist(), getattr(b, name).tolist(), name)
+            self.assertEqual((a.image, a.png), (None, picture.png(b.image)))
+
+    def test_a_helper_that_ends_too_early(self):
+        helper = self.helper(["test1"])
+        helper.process.kill()
+        with self.assertRaises(joined.HelperError):
+            list(self.parts(helper))
+        self.assertRaises(OSError, self.helper, ["test1"], python=os.path.join(self.game.path, "nothing"))
+
+    def test_the_helper_ends_with_us(self):
+        many = [["test1", "test2", "test3"]] * 400
+        helper = self.helper(*many)
+        next(self.parts(helper))
+        self.assertIsNone(helper.process.poll())
+        helper.close()
+        self.assertIsNotNone(helper.process.returncode)
+        helper = self.helper(*many)                     # nobody ends this one: only its pipe closes, as after a crash
+        next(self.parts(helper))
+        self.assertIsNone(helper.process.poll())
+        helper.process.stdin.close()
+        self.assertEqual(helper.process.wait(30), 1)
+
+
 class World(unittest.TestCase):
     """Rooms by their doorways alone. `rooms.drm` gives each room its corners from (0, 0, 0) to (1000, 1000, 580) or so."""
 
@@ -999,6 +1158,18 @@ class World(unittest.TestCase):
         struct.pack_into("<i", data, terrain + world.COUNT, -1)
         for bad in (bytes(data), bytes(data[:3000]), b"", b"\xff" * 5000):
             self.assertRaises(scene.RoomError, world.from_file, "test1", bad)
+
+    def test_a_room_that_is_only_a_doorway(self):
+        data = bytearray(rooms.drm())
+        d = drm.Drm(bytes(data))
+        record = d.header_size + d.ptr(d.ptr(0) + world.PORTALS)
+        struct.pack_into("<i", data, d.header_size + d.ptr(0) + world.COUNT, 0)
+        struct.pack_into("<3h", data, record + 4 + 0x44, 100, 40, -9)       # a corner of its second triangle
+        doors = world.from_file("test1", bytes(data))
+        self.assertEqual((doors.low.tolist(), doors.high.tolist()), ([100, 40, -9], [100, 60, 30]))
+        struct.pack_into("<i", data, record, 0)
+        doors = world.from_file("test1", bytes(data))
+        self.assertEqual((doors.portals, doors.low.tolist(), doors.high.tolist()), ([], [0, 0, 0], [0, 0, 0]))
 
     def test_the_places_are_those_of_join(self):
         r = self.read(test1=[(3, "TEST2,4", (0, 0, 0))], test2=[(4, "test1,3", (500, -20, 6)), (5, "test3,1", (0, 900, 0))],

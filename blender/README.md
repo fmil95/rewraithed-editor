@@ -33,18 +33,21 @@ You never pick a disc. Put your discs here, and the add-ons find them:
 Rewraithed/
   disc/              the Retail disc image (.bin, .img or .iso)
   proto/
-    1999-02-04/      one folder for each prototype disc
-    1999-04-14/
-    1999-07-14/
+    february/        one folder for each prototype disc, with any name
+    april/
+    july/
   lost/              the launcher makes this: Load Lost Levels
+  uncut/             the game makes this when it starts with -uncut: the restored rooms
   mods/              your edited rooms
 ```
 
-* The viewer reads the prototype discs directly, whatever you call their folders.
+* Each disc has its own date, so its folder can have any name.
+* The viewer reads the prototype discs directly.
 * The level editor needs one more step for a prototype: press *Load Earlier Areas* in the launcher.
-  The launcher only sees folders that have the prototype's date as their name.
+  It makes a folder with the prototype's date beside yours, for its maps and your edits.
 * The viewer finds the Remaster in Steam. Set **Remaster Folder** only if you have it elsewhere.
-* The level editor needs the Windows `rewraithed.exe` in the Rewraithed Folder. The viewer does not.
+* The level editor needs the game in the Rewraithed Folder: `rewraithed.exe`, or on Linux the Rewraithed AppImage.
+  With more than one AppImage, **Play this unit** starts the newest. The viewer does not need the game.
 
 ## The viewer
 
@@ -106,9 +109,9 @@ You do not have to use it: the sidebar's tabs **Viewer** and **Maps** have the s
 *object 4584 (not found)* in a script is no error of the viewer: the game's own script names something that is not in
 the room.
 
-**See the whole map.** Press **Map** in the bar, or **Whole Map** in **Maps**. The rooms appear one after the other,
-about 400 in 15 seconds. **Esc** stops that, and **Load the Rest** goes on. For one area, open it in **Maps** and press
-**Show Area**.
+**See the whole map.** Press **Map** in the bar, or **Whole Map** in **Maps**. The rooms appear area by area,
+about 400 in 10 seconds, and you can look around meanwhile. **Esc** stops that, and **Load the Rest** goes on.
+For one area, open it in **Maps** and press **Show Area**.
 
 * **Click a room**: it turns orange, and the rooms behind its doorways blue. **Click its name**, or press **Level**,
   to open it. **Map** brings you back.

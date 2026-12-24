@@ -7,9 +7,9 @@ of one doorway and of one trigger.
 
 The pages are 4-, 8- and 16-bit. The room also has a path, a marker, a plan
 marker, an effect, a camera key and two events. It has a sound only with
-`sound`: the prototypes have no such list.
+`sound`: the prototypes before May have no such list.
 
-drm() writes the same room in the layout of three builds. The offsets are here
+drm() writes the same room in the layout of five builds. The offsets are here
 a second time, and not taken from viewer/layouts.py: that is what is tested.
 """
 
@@ -143,7 +143,19 @@ class February(April):
     lost = ((67, 2), (69, 1), (70, 1), (34, 0))
 
 
-BUILDS = {"july": July, "april": April, "february": February}
+class February16(February):
+    level, version, version_at, name, numbers, signals = 0x174, 0x3C204131, 0xE4, 0x94, 0x74, 0xCC
+    stream_id = 0xEC
+    effects, cameras, loaded, water, events, plan = 0x8, 0x54, 0xB8, 0xC0, 0xD8, 0xDC
+    intro = 0x4C
+
+
+class May(April):
+    level, version, version_at, stream_id = 0x188, 0x3C204139, 0xF0, 0xF8
+    sounds = 0xE8
+
+
+BUILDS = {"february": February, "february 16": February16, "april": April, "may": May, "july": July}
 
 
 def _name(text):

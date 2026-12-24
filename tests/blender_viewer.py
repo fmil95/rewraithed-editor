@@ -5,9 +5,12 @@
 
 import importlib.util
 import os
+import shutil
 import sys
 import tempfile
+import time
 import traceback
+from contextlib import contextmanager
 
 import bpy
 import numpy as np
@@ -478,6 +481,44 @@ def test_which_versions_there_are():
     assert pair("1999-07-14 retail=", "retail") == ("1999-07-14", "retail") and pair("1999-07-14 -lost", "1999-07-14") is None
 
 
+def test_uncut_as_a_version():
+    """Its place and its number, and that Compare takes it only when a person did."""
+    versions()
+    root = os.path.join(GAME.name, "discs", "uncut")
+    folder = os.path.join(root, "kain2", "area", "test", "bin")
+    os.makedirs(folder)
+    with open(os.path.join(folder, "test1.drm"), "wb") as f:
+        f.write(rooms.drm("test1", vertices=HIGHER))
+    open(os.path.join(root, "index.txt"), "w").close()
+    addon._forget()
+    try:
+        items = addon._build_items(view, None)
+        assert [i[0] for i in items] == ["1999-02-04", "1999-04-14", "1999-07-14", "retail", "uncut", "lost"]
+        assert {i[0]: i[3] for i in items}["uncut"] == 4 and {i[0]: i[3] for i in items}["lost"] == 2    # as in a saved file
+        assert (addon._label("uncut"), addon._short("uncut")) == ("Uncut", "Uncut")
+        open_room("test2")
+        assert view.versions.split()[3:] == ["retail=", "uncut=", "-lost"], view.versions
+        open_room("test1")
+        assert view.versions.split()[3:] == ["retail=", "uncut", "-lost"], view.versions
+        show("open_build", "uncut")
+        show("mode", "COMPARE")
+        assert (view.first, view.second) == ("retail", "uncut"), (view.first, view.second)
+        show("first", "1999-04-14")         # what the next tests find is there without Uncut
+        show("second", "retail")
+        show("mode", "LEVEL")
+    finally:
+        shutil.rmtree(root)
+        addon._forget()
+        open_room("test1")
+    pair = addon._pair
+    assert pair("1999-07-14 retail uncut lost", "lost") == ("retail", "lost")
+    assert pair("1999-07-14 retail uncut lost=", "lost") == ("retail", "lost")      # the same as Uncut, so not as Retail
+    assert pair("1999-07-14 retail= uncut", "retail") == ("1999-07-14", "retail")
+    assert pair("retail uncut lost", "retail") == ("lost", "retail") and pair("retail uncut", "retail") == ("uncut", "retail")
+    assert pair("1999-07-14 retail uncut lost", "lost", "uncut") == ("uncut", "lost")
+    assert pair("1999-07-14 retail= lost", "retail") == ("lost", "retail")          # a newer one with other files
+
+
 def test_names_of_versions():
     assert addon._build_items(view, None)[0][:2] == ("1999-02-04", "Feb 4, 1999")
     assert [addon._short(b) for b in ("1999-02-04", "retail", "lost")] == ["Feb 99", "Retail", "Lost Levels"]
@@ -840,7 +881,9 @@ def map_game():
         for unit in units:
             folder = os.path.join(GAME.name, "map", build, "kain2", "area", unit.rstrip("0123456789"), "bin")
             os.makedirs(folder, exist_ok=True)
-            for ext, data in (("drm", rooms.drm(unit, record=False, more=doors[unit])), ("crm", rooms.crm())):
+            # the last one has a face less to draw
+            faces = [(0, 1, 1, 4) if unit == "test8" and f == (0, 1, 4, 4) else f for f in rooms.FACES]
+            for ext, data in (("drm", rooms.drm(unit, record=False, more=doors[unit], faces=faces)), ("crm", rooms.crm())):
                 with open(os.path.join(folder, unit + "." + ext), "wb") as f:
                     f.write(data)
     with open(os.path.join(GAME.name, "map", "lost", "kain2", "area", "test", "bin", "test9.drm"), "wb") as f:
@@ -859,16 +902,122 @@ def map_game():
 
 def load_map():
     """What the timer does in a window."""
+    end = time.time() + 60
     while addon._map_step():
-        pass
+        time.sleep(0.002)
+        assert time.time() < end, "the map does not come to its end"
 
 
 def on_map():
-    return {o["rewr_unit"]: tuple(round(c / addon.SCALE) for c in o.location) for o in addon._objects("map")}
+    """{room: its place}, from the points of its faces."""
+    out = {}
+    for unit, (o, number) in addon._map_rooms().items():
+        room = addon._library("scene").load_room(addon._build(o["rewr_build"]), unit, elements=False)
+        own = room.positions[o["rewr_realm"]][np.unique(room.faces[room.drawn])]
+        points = addon._triangles(o.data, number)[0] / addon.SCALE
+        moved = np.round(points - own).astype(int)
+        assert (moved == moved[0]).all(), unit
+        out[unit] = tuple(moved[0].tolist())
+    return out
+
+
+HELPERS = []        # each one that was started
+
+
+def use_helper(real):
+    """The map's helper as it is, but with a list of them. Or, for tests that are about something else, one without a
+    process: each start of another Python takes half a second."""
+    joined, sources = addon._library("joined"), addon._library("sources")
+
+    class Kept(REAL):
+        def __init__(self, *a):
+            super().__init__(*a)
+            HELPERS.append(self)
+
+    class Here:
+        def __init__(self, python, name, game, remaster, jobs, realm):
+            self.parts = joined.read(sources.open_build(name, game, remaster), jobs, realm)
+
+        def __iter__(self):
+            for part in self.parts:
+                if part and part.units:
+                    part.png = addon._library("picture").png(part.image)
+                yield part
+
+        def close(self):
+            self.parts.close()
+    joined.Helper = Kept if real else Here
+
+
+REAL = addon._library("joined").Helper
+
+
+def helpers():
+    """How many of them still run."""
+    return sum(h.process.poll() is None for h in HELPERS)
+
+
+def loading():
+    """A map that is not there yet, with its helper at work."""
+    addon._end_map()
+    addon._clear()
+    addon._start_map()
+    end = time.time() + 60
+    while not helpers():
+        addon._map_step()
+        assert time.time() < end and addon._MAP.get("work"), addon._MAP
+
+
+def there():
+    """{the names of the objects of the map}, and their pointers."""
+    return {o.name: o.as_pointer() for o in addon._objects("map")}
+
+
+def map_again():
+    """All of the map from the start."""
+    addon._clear()
+    addon._start_map()
+    load_map()
+
+
+@contextmanager
+def helper_dies(after):
+    """The helper ends too early, after this number of parts."""
+    helper = addon._library("joined").Helper
+    talk = helper.__iter__
+
+    def dies(self):
+        parts = 0
+        for part in talk(self):
+            if parts == after:
+                raise addon._library("joined").HelperError("dead")
+            parts += part is not None
+            yield part
+    helper.__iter__ = dies
+    try:
+        yield
+    finally:
+        helper.__iter__ = talk
+
+
+@contextmanager
+def broken(*units):
+    """The files of these rooms of the city cannot be read."""
+    paths = [os.path.join(GAME.name, "map", "lost", "kain2", "area", "city", "bin", unit + ".drm") for unit in units]
+    for path in paths:
+        shutil.copy(path, path + ".kept")
+        with open(path, "wb") as f:
+            f.write(b"broken")
+    try:
+        yield
+    finally:
+        for path in paths:
+            os.replace(path + ".kept", path)
 
 
 def test_the_whole_map():
     map_game()
+    use_helper(True)
     assert bpy.ops.rewr_view.map() == {"FINISHED"}
     assert (view.mode, view.open_build, on_map()) == ("MAP", "lost", {})        # the window does not wait for the rooms
     load_map()
@@ -878,40 +1027,144 @@ def test_the_whole_map():
     assert sorted(found) == ["city209", "city210", "mrlock202", "test1", "test8"]
     assert found["test8"][0] - max(p[0] for u, p in found.items() if u != "test8") > 5000, "it is not beside the map"
     assert len(addon._MAP["lost"]) == 1 and "test9" in addon._MAP["lost"][0]
-    assert len(addon._objects()) == 5, "a room has more than one object"
-    whole = addon._library("scene").load_room(addon._build("lost"), "test1")
-    o = next(o for o in addon._objects("map") if o["rewr_unit"] == "test1")
-    assert (places(o) == whole.positions["material"]).all() and o["rewr_count"] == int(whole.drawn.sum())
+    assert sorted(addon._units(o) for o in addon._objects()) == [["city209", "city210"], ["mrlock202"], ["test1", "test8"]]
+    for unit in found:
+        o, number = addon._map_rooms()[unit]
+        assert o["rewr_counts"][number] == int(addon._library("scene").load_room(addon._build("lost"), unit).drawn.sum()), unit
+    assert o.data.materials[0].node_tree and [n.image.packed_file.size for n in o.data.materials[0].node_tree.nodes if n.type == "TEX_IMAGE"]
     assert not addon._ROOMS, "the rooms are still in memory"
+    assert len(HELPERS) == 1 and not helpers() and not addon._MAP["note"], (HELPERS, addon._MAP)
+    before = there()
     bpy.ops.rewr_view.map()
-    before, scene, read = {o.name: o.as_pointer() for o in addon._objects("map")}, addon._library("scene"), []
-    load, scene.load_room = scene.load_room, lambda *a, **kw: read.append(a)
     load_map()
-    scene.load_room = load
-    assert before == {o.name: o.as_pointer() for o in addon._objects("map")} and not read, "it was loaded twice"
+    assert before == there() and len(HELPERS) == 1, "it was loaded twice"
+
+
+def test_the_picture_of_a_part():
+    """The texel and the light of each corner are those of the room alone."""
+    light = lambda me: np.array([c.color_srgb[:3] for c in me.color_attributes["Col"].data])        # noqa: E731
+    for unit, (o, number) in addon._map_rooms().items():
+        me, room = o.data, addon._library("scene").load_room(addon._build("lost"), unit, elements=False)
+        image = next(n.image for n in me.materials[0].node_tree.nodes if n.type == "TEX_IMAGE")
+        w, h = image.size
+        uv, which = np.zeros(2 * len(me.loops), "f"), np.zeros(len(me.polygons), "i")
+        me.uv_layers[0].data.foreach_get("uv", uv)
+        me.attributes["element"].data.foreach_get("value", which)
+        pixels = np.round(np.array(image.pixels[:]).reshape(h, w, 4) * 255).astype(int)
+        at = (uv.reshape(-1, 3, 2)[which == number] * (w, h)).astype(int)
+        own_h, own_w = room.atlas.image.shape[:2]
+        own = (room.uv() * (own_w, own_h)).astype(int)
+        want = room.atlas.image[::-1][own[..., 1], own[..., 0]]
+        got = pixels[at[..., 1], at[..., 0]]
+        corner = np.array([v.vertex_index for v in me.loops]).reshape(-1, 3)[which == number]
+        assert (np.round(light(me)[corner] * 255) == room.colours["material"][room.faces[room.drawn]]).all(), unit
+        assert (np.where(want[..., 3:], got == want, got[..., 3:] == want[..., 3:])).all(), unit
+
+
+def test_no_helper_stays_behind():
+    ends = {"stop": bpy.ops.rewr_view.stop, "a level": lambda: bpy.ops.rewr_view.open(unit="test1"),
+            "another version": lambda: show("open_build", "mods"), "undo": addon._after_undo, "a file": addon._after_load,
+            "again": addon._start_map, "the files again": bpy.ops.rewr_view.reload, "forget": addon._forget, "off": addon._end_map}
+    for name, end in ends.items():
+        view.mode, view.open_build, view.build = "MAP", "lost", "lost"
+        loading()
+        mine, work = HELPERS[-1], addon._MAP["work"]        # Python closes a generator that nobody has: that would hide a fault
+        end()
+        assert mine.process.poll() is not None, name
+        assert not helpers(), name
+    loading()
+    while not addon._map_rooms():
+        addon._map_step()
+    bpy.ops.rewr_view.open(unit="test1")
+    assert bpy.ops.rewr_view.close_map() == {"FINISHED"} and not addon._map_rooms() and not helpers()
+    view.mode, view.open_build = "MAP", "lost"
+    addon._start_map()
+    load_map()
+
+
+def test_no_helper_starts():
+    """Then Blender reads the rooms itself."""
+    def no_python():
+        raise OSError("none")
+    python = addon._python
+    for change in (no_python, lambda: os.path.join(GAME.name, "nothing"), lambda: "false" if os.name != "nt" else "where"):
+        addon._python = change
+        try:
+            map_again()
+        finally:
+            addon._python = python
+        assert len(on_map()) == 5 and "helper" in addon._MAP["note"] and not addon._MAP["problem"], addon._MAP
+        assert (addon._MAP["done"], len(addon._MAP["lost"])) == (5, 1), addon._MAP
+        assert len(there()) == 3
+
+
+def test_the_rest_after_a_helper_that_died():
+    addon._clear()
+    addon._start_map()
+    while not addon._map_rooms():
+        addon._map_step()
+    first = there()
+    with helper_dies(after=0):
+        addon._start_map()
+        load_map()
+    assert first.items() <= there().items() and len(on_map()) == 5 == addon._MAP["done"], "what was there was read again"
+    assert not helpers()
+
+
+def test_a_helper_that_dies_after_a_room_that_cannot_be_read():
+    view.map_unit = "city209"
+    with broken("city210"), helper_dies(after=1):
+        map_again()
+    assert (addon._MAP["done"], len(addon._MAP["lost"])) == (5, 2), addon._MAP
+    assert sum(len(addon._units(o)) for o in addon._objects("map")) == 4 == len(on_map()), "a room is there twice"
+
+
+def test_an_area_without_a_room_that_can_be_read():
+    bpy.ops.rewr_view.map(area="City")
+    with broken("city209", "city210"):
+        map_again()
+    assert not addon._objects("map") and addon._MAP["done"] == 2 and not addon._MAP["problem"], addon._MAP
+    bpy.ops.rewr_view.map()
+    load_map()
+
+
+def test_a_blender_without_a_python_program():
+    exe, sys.executable = sys.executable, os.path.join("x", "blender")      # it would open another window
+    try:
+        addon._python()
+        raise AssertionError("it is no Python")
+    except OSError:
+        pass
+    finally:
+        sys.executable = exe
 
 
 def test_the_map_stops_and_goes_on():
     addon._clear()
+    view.map_unit = "city209"
     bpy.ops.rewr_view.map()
-    while len(on_map()) < 2:
+    while not addon._map_rooms():
         next(addon._MAP["work"])
-    assert bpy.ops.rewr_view.stop() == {"FINISHED"} and addon._map_step() is None and len(on_map()) == 2
+    assert bpy.ops.rewr_view.stop() == {"FINISHED"} and addon._map_step() is None
+    assert sorted(on_map()) == ["city209", "city210"], on_map()
     assert (addon._MAP["done"], addon._MAP["total"]) == (2, 5), addon._MAP
-    assert not bpy.ops.rewr_view.stop.poll()
+    assert not bpy.ops.rewr_view.stop.poll() and not helpers()
+    before = there()
     assert bpy.ops.rewr_view.load_rest() == {"FINISHED"}
     load_map()
-    assert len(on_map()) == len(addon._objects("map")) == 5 and addon._MAP["done"] == 5
+    assert len(on_map()) == 5 and addon._MAP["done"] == 5 and before.items() < there().items()
 
 
 def test_the_nearest_rooms_come_first():
     addon._clear()
-    view.map_unit = "test1"
-    addon._start_map()
-    order = []
-    for _ in addon._MAP["work"]:
-        order += [u for u in on_map() if u not in order]
-    assert order[0] == "test1" and order[-1] == "test8", order
+    city, other, morlock = ["city210", "city209"], ["test1", "test8"], ["mrlock202"]
+    for unit, want in (("mrlock202", [morlock, other, city]), ("city210", [city, other, morlock])):
+        addon._clear()
+        view.map_unit = unit
+        addon._start_map()
+        load_map()
+        parts = [addon._units(o) for o in sorted(addon._objects("map"), key=lambda o: o.session_uid)]
+        assert parts == want, parts
 
 
 def hidden():
@@ -919,6 +1172,7 @@ def hidden():
 
 
 def test_the_eyes_of_the_areas():
+    use_helper(False)
     world, view.map_unit = addon._world(view), ""
     assert world.rows == ["City", "Morlock", addon.REST] and world.row["test1"] == addon.REST
     bpy.ops.rewr_view.area(area="City")
@@ -980,9 +1234,9 @@ def test_the_names_on_the_map():
 def test_a_click_on_the_map():
     from mathutils import Vector
     bpy.context.view_layer.update()
-    place = next(o.location.copy() for o in addon._objects("map") if o["rewr_unit"] == "city210")
-    hit = lambda way: addon._hit(bpy.context, place + Vector((0.4, 0.1, -9 * way)), Vector((0, 0, way)))      # noqa: E731
-    assert hit(-1) == "city210/", hit(-1)
+    for unit, place in on_map().items():
+        place = Vector(place) * addon.SCALE
+        assert addon._hit(bpy.context, place + Vector((0.4, 0.1, 9)), Vector((0, 0, -1))) == unit + "/", unit
     assert bpy.ops.rewr_view.map_room(unit="mrlock202") == {"FINISHED"} and view.map_unit == "mrlock202"
     low, high = addon._world(view).box(["mrlock202"])
     assert np.allclose(camera()[0], (low + high) / 2)
@@ -1001,22 +1255,28 @@ def test_doorways_that_do_not_meet():
 
 
 def test_the_realm_of_the_map():
+    use_helper(True)
     view.realm = "SPECTRAL"
     load_map()
-    whole = addon._library("scene").load_room(addon._build("lost"), "test1")
-    o = next(o for o in addon._objects("map") if o["rewr_unit"] == "test1")
-    assert (places(o) == whole.positions["spectral"]).all()
+    assert len(on_map()) == 5 and len(there()) == 3
     assert {o["rewr_realm"] for o in addon._objects("map")} == {"spectral"}
     addon._clear()
     addon._start_map()
     load_map()
     assert {o["rewr_realm"] for o in addon._objects("map")} == {"spectral"}, "a room that was loaded in this realm"
     view.realm = "MATERIAL"
+    while {o["rewr_realm"] for o in addon._objects("map")} == {"spectral"}:
+        addon._map_step()
+        assert len(addon._map_rooms()) == 5, "a part goes before its new one is there"
+    view.realm = "SPECTRAL"                                     # back, in the middle of it
+    view.realm = "MATERIAL"
     load_map()
-    assert {o["rewr_realm"] for o in addon._objects("map")} == {"material"}
+    assert {o["rewr_realm"] for o in addon._objects("map")} == {"material"} and len(on_map()) == 5 and len(there()) == 3
+    assert not helpers()
 
 
 def test_one_area():
+    use_helper(False)
     bpy.ops.rewr_view.map(area="Morlock")
     load_map()
     assert (view.map_area, addon._MAP["total"]) == ("Morlock", 1) and "Rewraithed map City" in hidden() and "Rewraithed map Morlock" not in hidden()
@@ -1050,7 +1310,7 @@ def test_from_the_map_into_a_room_and_back():
     assert {o.name for o in addon._objects("map")} == names
     assert bpy.ops.rewr_view.open(unit="test1") == {"FINISHED"} and view.mode == "LEVEL"        # from the list
     assert bpy.ops.rewr_view.close_map() == {"FINISHED"} and not on_map() and not bpy.ops.rewr_view.close_map.poll()
-    assert not [im for im in bpy.data.images if im.name.endswith("map")] and not [m for m in bpy.data.meshes if m.name.endswith("map")]
+    assert not [im for im in bpy.data.images if ") map" in im.name] and not [m for m in bpy.data.meshes if ") map" in m.name]
     show("mode", "MAP")
     load_map()
     assert len(on_map()) == 5 and view.map_unit == "test1"
@@ -1129,28 +1389,18 @@ def test_from_above():
     assert np.allclose(state()[3], (low + high) / 2) and small < 5 and state()[1] == "PERSP" and state()[4] < 5, state()
 
 
-def test_a_room_whose_file_changes_under_the_map():
-    folder = os.path.join(GAME.name, "map", "lost", "kain2", "area", "city", "bin")
-    path = os.path.join(folder, "city210.drm")
-    with open(path, "rb") as f:
-        old = f.read()
-    with open(path, "wb") as f:
-        lift = [(0, 1, 1, 4) if face == (0, 1, 4, 4) else face for face in rooms.FACES]         # one corner less
-        f.write(rooms.drm("city210", record=False, more=[(1, "city209,1", (500, 0, 0))], faces=lift))
-    view.map_unit = "city210"                                   # it is the first one: the others come after the fault
-    try:
+def test_a_room_whose_file_breaks_under_the_map():
+    with broken("city210"):
         view.realm = "SPECTRAL"
         load_map()
-        found = dict(addon._MAP)
-        assert not found["problem"] and [p for p in found["lost"] if "city210" in p], found
-        assert (found["done"], found["total"]) == (5, 5), found
-        realms = {o["rewr_unit"]: o["rewr_realm"] for o in addon._objects("map")}
-        assert [u for u, realm in realms.items() if realm != "spectral"] == ["city210"], realms
-    finally:
-        with open(path, "wb") as f:
-            f.write(old)
-        view.realm, view.map_unit = "MATERIAL", ""
-        load_map()
+    found = dict(addon._MAP)
+    assert not found["problem"] and [p for p in found["lost"] if "city210" in p], found
+    assert (found["done"], found["total"]) == (5, 5), found
+    assert sorted(on_map()) == ["city209", "mrlock202", "test1", "test8"], "the others of its area are gone"
+    assert {o["rewr_realm"] for o in addon._objects("map")} == {"spectral"}
+    view.realm = "MATERIAL"
+    load_map()
+    assert len(on_map()) == 5
 
 
 def test_an_area_with_a_room_beside_the_map():
@@ -1192,6 +1442,17 @@ def test_a_file_that_was_saved_from_above():
     v.above = False
     assert region.view_perspective == "PERSP"
     load_map()
+
+
+def test_a_file_with_the_map_of_an_older_version():
+    """It had an object for each room, with other properties."""
+    old = addon._objects("map")[0]
+    del old["rewr_units"], old["rewr_counts"]
+    old["rewr_unit"], name = "city209", old.name
+    addon._after_load()
+    load_map()
+    assert len(on_map()) == 5 == sum(len(addon._units(o)) for o in addon._objects("map")), "a room is there twice, or not at all"
+    assert name not in bpy.data.objects or "rewr_unit" not in bpy.data.objects[name]
 
 
 def test_back_to_the_same_area():

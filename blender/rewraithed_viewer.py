@@ -14,8 +14,9 @@ each at its place. From Above looks straight down.
 A build can have the whole room at another place. Then the viewer moves it, so
 that the common walls stay.
 
-editor/viewer reads the rooms, in this process. This file only draws. The only
-file that it writes is the one of Save Picture.
+editor/viewer reads the rooms: one room in this process, those of the map in a
+process of their own (joined.py). This file only draws. The only file that it
+writes is the one of Save Picture.
 
 What is on show follows from the scene's properties alone (STATE, _show). The
 window follows from them too (_layout), also after an undo.
@@ -24,7 +25,7 @@ window follows from them too (_layout), also after an undo.
 bl_info = {
     "name": "Rewraithed level viewer",
     "author": "rewraithed",
-    "version": (0, 2, 0),
+    "version": (0, 3, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar > Viewer",
     "description": "Look at Soul Reaver's rooms, in every build that you have",
@@ -37,6 +38,7 @@ import os
 import sys
 import time
 import traceback
+from contextlib import closing
 from types import SimpleNamespace
 
 import blf
@@ -67,7 +69,7 @@ PICKED = (1.0, 0.6, 0.1)    # the colour of the selected element
 # build -> its name, and its short name for the bar. The others are prototypes, named by their date. The place in
 # this list is its number in the menu, which a saved file has: a new build goes to the end
 LABELS = {"retail": ("Retail", "Retail"), "mods": ("Your Mods", "Mods"), "lost": ("Lost Levels", "Lost Levels"),
-          "remaster": ("Remaster", "Remaster")}
+          "remaster": ("Remaster", "Remaster"), "uncut": ("Uncut", "Uncut")}
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 VIEWS = {"TOGGLE": "One at a time", "OVERLAY": "Overlay", "SIDE": "Side by side"}
 # faces of an overlay -> colour
@@ -86,7 +88,8 @@ THIN, EDGE, FIRST, OTHER = 0.05, 0.03, 0.35, 0.2        # radius of a path, a bo
 LIFT = 0.03                 # how far a zone is in front of the wall that it lies on, so that both can be seen
 LABELS_AT_ONCE = 35
 REST = "Ways and other rooms"       # the row of the map for all areas that have no name
-MAP_STEP = 0.15             # seconds that the map loads before the window is drawn again
+MAP_STEP = 0.03             # seconds that the map loads before the window is drawn again
+WAIT = "wait"               # what the work of the map yields when the window can be drawn, or when it waits for the helper
 NEAR_ROOM = 160             # points on the screen: a room of the map that is larger shows its name
 GAP_COLOUR = (1.0, 0.12, 0.10)      # the line between two doorways that do not meet on the map
 AREA_COLOUR = (0.95, 0.95, 0.95)    # the name of an area
@@ -127,10 +130,31 @@ def _library(name):
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     for root in near + [_bundle_dir(), here]:
         if root and os.path.isfile(os.path.join(root, "viewer", "scene.py")):
-            if root not in sys.path:
-                sys.path.append(root)
+            _load_library(os.path.abspath(root))
             return importlib.import_module("viewer." + name)
     raise ViewError("Set the Rewraithed Editor Folder (the one with viewer and leveldump) in the add-on's preferences")
+
+
+def _load_library(root):
+    """Python keeps the modules that it has loaded. One of another folder goes first, with the tools that it uses: the
+    settings changed, or the level editor has another folder."""
+    old = getattr(sys.modules.get("viewer"), "__file__", None)
+    home = os.path.dirname(os.path.dirname(os.path.abspath(old))) if old else root
+    if home != root:
+        _forget()
+        parts = os.path.join(home, "viewer", ""), os.path.join(home, "leveldump", "")
+        for name, module in list(sys.modules.items()):
+            if (getattr(module, "__file__", None) or "").startswith(parts):
+                del sys.modules[name]
+    sys.path.insert(0, root)
+    try:
+        version = getattr(importlib.import_module("viewer"), "VERSION", None)
+    finally:
+        sys.path.remove(root)
+    if version != bl_info["version"]:
+        has, needs = ("version %d.%d.%d" % v if v else "an older version" for v in (version, bl_info["version"]))
+        raise ViewError("The Rewraithed Editor Folder %s has %s, and this add-on is %s. Take both from the same folder"
+                        % (root, has, needs))
 
 
 def _game_dir():
@@ -149,7 +173,7 @@ _MAPS = {}          # (game folder, build) -> (its units, why there are none), f
 _PLACES = {}        # (game folder, build, unit, realm) -> _places(), for the names in the 3D view
 _BATCHES = {}       # what the selection looks like, ready to draw
 _WORLDS = {}        # (game folder, build) -> _World: where all of its rooms are
-_MAP = {}           # the map that loads now: its work (a generator), how far it is, what is wrong
+_MAP = {}           # the map that loads now: its work (a generator, see _end_map), how far it is, what is wrong
 _CAMERAS = {}       # 3D view -> its camera from before From Above
 
 
@@ -220,6 +244,7 @@ def _have(versions):
 
 
 def _forget():
+    _end_map()
     for b in _BUILDS.values():
         b.close()
     for known in (_BUILDS, _ROOMS, _COMPARED, _MAPS, _ITEMS, _UNSUPPORTED, _PLACES, _BATCHES, _WORLDS, _MAP):
@@ -334,11 +359,15 @@ def _overlay_material(which):
 
 
 def _picture(name, atlas):
-    """The atlas as an image, packed: undo and a saved file keep its pixels."""
+    """The atlas as an image."""
     h, w = atlas.image.shape[:2]
-    im = bpy.data.images.new(name, w, h, alpha=True)
-    data = _library("picture").png(atlas.image)         # pack() without data makes the same file, five times slower
-    im.pack(data=data, data_len=len(data))
+    return _packed(name, _library("picture").png(atlas.image), w, h)
+
+
+def _packed(name, png, width, height):
+    """An image from the bytes of a .png, packed: undo and a saved file keep its pixels."""
+    im = bpy.data.images.new(name, width, height, alpha=True)
+    im.pack(data=png, data_len=len(png))        # pack() without data makes the same file, five times slower
     im.source = "FILE"
     return im
 
@@ -362,7 +391,7 @@ def _objects(kind=None):
 
 
 def _about(o):
-    """(build, unit) of the room that an object belongs to."""
+    """(build, unit) of the room that an object belongs to. A part of the map has more than one (_units)."""
     return o["rewr_build"], o["rewr_unit"]
 
 
@@ -664,7 +693,7 @@ def _show(context, **change):
         found = _on_show(state, realm, problems)
     except (_library("scene").RoomError, _library("sources").BuildError, OSError) as e:
         raise ViewError(str(e))
-    _MAP.clear()
+    _end_map()
     _clear(maps=False)          # the map stays, hidden: back to it is one click. Close Map lets it go
     if isinstance(found, tuple):
         _add_overlay(context.scene, *found, realm)
@@ -682,7 +711,7 @@ def _show(context, **change):
 
 
 def _show_map(view, state):
-    """_show for the map. Its rooms come later, one after the other: _map_work."""
+    """_show for the map. Its rooms come later, area by area: _map_work."""
     state.open_build = state.open_build or view.build
     _build(state.open_build)
     _clear(maps=False)
@@ -1048,7 +1077,8 @@ def _under_mouse(context, x, y):
 
 
 def _hit(context, at, way, space=None):
-    """The first element that a ray meets. It goes through walls that show their back: the game does not draw those."""
+    """The first element, or room of the map, that a ray meets. It goes through walls that show their back: the game
+    does not draw those."""
     layers = context.evaluated_depsgraph_get()
     for _ in range(64):
         hit, place, normal, face, o, _ = context.scene.ray_cast(layers, at, way)
@@ -1057,20 +1087,23 @@ def _hit(context, at, way, space=None):
         o = o.original
         kind = o.get(MARK)
         if space is None or o.local_view_get(space):
+            number = o.data.attributes["element"].data[face].value if kind in KINDS or kind == "map" else 0
             if kind in KINDS:
-                room, number = _known(*_about(o)), o.data.attributes["element"].data[face].value
+                room = _known(*_about(o))
                 return "%s/%s" % (room.unit, room.elements[number].key) if room else ""
             if kind not in ("room", "map") or normal.dot(way) < 0:
-                return o["rewr_unit"] + "/" if kind == "map" else ""
+                return _units(o)[number] + "/" if kind == "map" else ""
         at = place + way * 0.001
     return ""
 
 
 # --- the map ------------------------------------------------------------------
 #
-# All rooms of a version, each where the library has it (world.py). A room is one object without elements, and its data
-# does not stay in memory. A timer loads a few rooms for each redraw. What is missing follows from the scene's state, so
-# an undo, a loaded file and Load the Rest all do the same (_start_map).
+# All rooms of a version, each where the library has it (world.py). An object is a part of an area: some rooms joined to
+# one mesh with one picture, without elements (joined.py). Each face has the number of its room. A helper, a process of
+# its own, reads the rooms, and a timer takes a part from it for each redraw. Without the helper, Blender reads them
+# between two redraws. What is missing follows from the scene's state, so an undo, a loaded file and Load the Rest all
+# do the same (_start_map).
 
 class _World:
     """Where the rooms of a build are, and what the map needs of it again and again."""
@@ -1129,7 +1162,7 @@ def _set_areas(view):
     if root:
         root.hide_viewport = view.mode != "MAP"
     for c in root.children if root and world and view.mode == "MAP" else ():
-        unit = next((o["rewr_unit"] for o in c.objects if o.get(MARK) == "map"), None)
+        unit = next((u for o in c.objects if o.get(MARK) == "map" for u in _units(o)), None)
         c.hide_viewport = unit in world.area and not _on_map(view, world, unit)
     _redraw()
 
@@ -1140,20 +1173,41 @@ def _area_to_show(view, build, unit):
     return view.map_area if world and world.area.get(unit) == view.map_area else ""
 
 
+def _units(o):
+    """The rooms of a part of the map, in the order of its faces' "element"."""
+    return o.get("rewr_units", "").split()
+
+
+def _map_rooms():
+    """{room: (its object, its number there)} of the map."""
+    return {u: (o, i) for o in _objects("map") for i, u in enumerate(_units(o))}
+
+
+def _end_map(forget=True):
+    """The map loads no more, and its helper ends. What is there stays. All that ends a load comes through here: no helper
+    may stay behind. `forget`: also how far it was."""
+    work = _MAP.pop("work", None)
+    if work:
+        work.close()            # _map_work goes to its end from where it is
+    if forget:
+        _MAP.clear()
+
+
 def _start_map(look=False):
     """Load what the map lacks. `look`: the views get all of it in sight."""
-    _MAP.clear()
-    _MAP.update(work=_map_work(look), text="Reading the list of rooms", done=0, total=0, problem="", lost=[])
+    _end_map()
+    _MAP.update(work=_map_work(look), text="Reading the list of rooms", done=0, total=0, problem="", note="", lost=[])
     if not bpy.app.background and not bpy.app.timers.is_registered(_map_step):
         bpy.app.timers.register(_map_step, first_interval=0.01)
 
 
 def _map_step():
-    """A timer: a part of the work, then a redraw."""
+    """A timer: a part of the work, then a redraw if there is something new."""
     work, end = _MAP.get("work"), time.perf_counter() + MAP_STEP
+    before = _MAP.get("text"), _MAP.get("done")
     try:
-        while work and time.perf_counter() < end:
-            next(work)
+        while work and time.perf_counter() < end and next(work) != WAIT:
+            pass
     except StopIteration:
         _MAP["work"] = None
     except (ViewError, _library("sources").BuildError, OSError) as e:
@@ -1161,12 +1215,13 @@ def _map_step():
     except Exception:               # a timer has nobody to tell
         _MAP.update(work=None, problem="The map stopped: see the console")
         traceback.print_exc()
-    _redraw()
+    if not _MAP.get("work") or before != (_MAP["text"], _MAP["done"]):
+        _redraw()
     return 0.01 if _MAP.get("work") else None
 
 
 def _map_work(look):
-    """Each step is one room. The scene is looked up again after each one: an undo makes a new one, and starts again."""
+    """Each step is one room, or one part of the map. An undo makes a new scene, and starts again."""
     view = bpy.context.scene.rewr_viewer
     build, realm = _build(view.open_build), view.realm.lower()
     if _world(view) is None:
@@ -1178,7 +1233,10 @@ def _map_work(look):
             if doors:
                 rooms[unit] = doors
             yield
-        _WORLDS[_game_dir(), build.name] = _World(_library("world").layout(rooms), problems)
+        places = _library("world").layout(rooms)
+        yield WAIT
+        _WORLDS[_game_dir(), build.name] = _World(places, problems)
+        yield WAIT
     world = _world(view)
     wanted = [i for i, u in enumerate(world.units) if not view.map_area or world.area[u] == view.map_area]
     if not wanted:
@@ -1190,37 +1248,83 @@ def _map_work(look):
         _look_at(*world.box(world.look_at([world.units[i] for i in wanted])))
     start = world.middle[world.units.index(view.map_unit)] if view.map_unit else np.median(world.middle[wanted], 0)
     wanted = [world.units[i] for i in sorted(wanted, key=lambda i: np.linalg.norm(world.middle[i] - start))]
-    there = {o["rewr_unit"]: o.name for o in _objects("map")}
-    _MAP.update(text="Loading the map", total=len(wanted), done=0, lost=list(world.problems))
+    _MAP.update(text="Loading the map", total=len(wanted), lost=list(world.problems))
     _set_areas(view)
-    scene = _library("scene")
+    lost = {}
+    _MAP["done"], *work = _map_jobs(world, wanted, realm, lost)
+    try:
+        yield from _by_helper(world, build, *work, realm, lost)
+    except (OSError, _library("joined").HelperError) as e:
+        print("Rewraithed viewer: the helper that reads the map:", e)
+        _MAP["note"] = "The helper process failed: slower"
+        _MAP["done"], *work = _map_jobs(world, wanted, realm, lost)
+        yield from _in_blender(world, build, *work, realm, lost)
+
+
+def _map_jobs(world, wanted, realm, lost):
+    """(how many of the wanted rooms are there, [[(unit, its place)]], [the object that each of these replaces, or ""]).
+    A part in the other realm is read again as it is. The other rooms go by area, the nearest first."""
+    there, jobs, done = _map_rooms(), {}, 0
     for unit in wanted:
-        o = bpy.data.objects.get(there.get(unit, ""))
-        if o is None or o["rewr_realm"] != realm:
-            try:
-                room = _known(build.name, unit) or scene.load_room(build, unit, elements=False)
-                if o:
-                    _set_room_mesh(o.data, room, realm)
-                    o["rewr_realm"] = realm
-                else:
-                    _add_map_room(room, world, realm)
-            except (ViewError, scene.RoomError, _library("sources").BuildError) as e:
-                _MAP["lost"].append(str(e))
-        _MAP["done"] += 1
+        o = there[unit][0] if unit in there else None
+        if unit in lost or o and o["rewr_realm"] == realm:
+            done += 1
+        elif o:
+            jobs[o.name, ""] = _units(o)
+        else:
+            jobs.setdefault(("", world.area[unit]), []).append(unit)
+    return done, [[(u, world.world.places[u]) for u in units] for units in jobs.values()], [old for old, _ in jobs]
+
+
+def _by_helper(world, build, jobs, old, realm, lost):
+    """The parts from a process of its own. HelperError or OSError: there is no helper, or no more."""
+    if not jobs:
+        return
+    with closing(_library("joined").Helper(_python(), build.name, _game_dir(), _remaster_dir(), jobs, realm)) as helper:
+        for part in helper:
+            if part:
+                _add_map_part(world, build.name, part, part.png, old[part.job], realm, lost)
+            yield WAIT
+
+
+def _in_blender(world, build, jobs, old, realm, lost):
+    """The parts from this process, a few rooms for each redraw."""
+    for part in _library("joined").read(build, jobs, realm):
+        if part:
+            png = _library("picture").png(part.image) if part.units else b""
+            _add_map_part(world, build.name, part, png, old[part.job], realm, lost)
+            yield WAIT
         yield
 
 
-def _map_name(unit, build):
-    return "%s (%s) map" % (unit, build)
+def _python():
+    """The Python that Blender has inside, as a program. Some builds of Blender give their own name: that would open
+    another window."""
+    if not os.path.basename(sys.executable or "").lower().startswith("python"):
+        raise OSError("this Blender has no Python program")
+    return sys.executable
 
 
-def _add_map_room(room, world, realm):
-    name, scene = _map_name(room.unit, room.build), bpy.context.scene
-    root = _collection("Rewraithed map", _collection(ROOT, scene.collection))
-    c = _collection("Rewraithed map " + world.area[room.unit], root)
-    o = _add(c, "map", name, _room_mesh(name, room, realm), room, world.world.places[room.unit], int(room.drawn.sum()))
-    o["rewr_realm"] = realm
-    c.hide_viewport = not _on_map(scene.rewr_viewer, world, room.unit)
+def _add_map_part(world, build, part, png, old, realm, lost):
+    """An object for some rooms of an area. `old`: the name of the one that it replaces."""
+    lost.update(part.lost)
+    _MAP["lost"] += part.lost.values()
+    _MAP["done"] += len(part.units) + len(part.lost)
+    before = bpy.data.objects.get(old) if old else None
+    if before and before["rewr_realm"] != realm:        # else it is a new one that has its name
+        _remove([before])
+    if not part.units:
+        return
+    scene, area = bpy.context.scene, world.area[part.units[0]]
+    c = _collection("Rewraithed map " + area, _collection("Rewraithed map", _collection(ROOT, scene.collection)))
+    name = "%s (%s) map" % (area, build)
+    material = _game_material(name, _packed(name, png, *part.size))
+    me = _mesh(name, part.points * SCALE, part.faces, material, part.uv, part.colours, part.room)
+    o = bpy.data.objects.new(name, me)
+    o[MARK], o["rewr_units"], o["rewr_build"], o["rewr_realm"] = "map", " ".join(part.units), build, realm
+    o["rewr_counts"] = np.bincount(part.room, minlength=len(part.units)).tolist()       # the faces of each room
+    c.objects.link(o)
+    c.hide_viewport = not _on_map(scene.rewr_viewer, world, part.units[0])
 
 
 def _map_names(view, world, matrix, width, height, measure, scale=1.0):
@@ -1262,12 +1366,15 @@ def _gap_ends(view, world, gap):
     return out
 
 
-def _triangles(me):
-    """(points, faces) of a mesh that has only triangles."""
+def _triangles(me, number):
+    """(points, faces) of one room in a part of the map."""
     points, corners = np.zeros(3 * len(me.vertices), "f"), np.zeros(len(me.loops), "i")
+    room = np.zeros(len(me.polygons), "i")
     me.vertices.foreach_get("co", points)
     me.loops.foreach_get("vertex_index", corners)
-    return points.reshape(-1, 3), corners.reshape(-1, 3)
+    me.attributes["element"].data.foreach_get("value", room)
+    used, faces = np.unique(corners.reshape(-1, 3)[room == number], return_inverse=True)
+    return points.reshape(-1, 3)[used], faces.reshape(-1, 3)
 
 
 def _draw_map_marks(view):
@@ -1277,12 +1384,14 @@ def _draw_map_marks(view):
     if not world:
         return
     if view.map_unit in world.area:
+        there = _map_rooms()
         for unit in [view.map_unit] + world.world.next_to(view.map_unit):
-            o = bpy.data.objects.get(_map_name(unit, view.open_build))
-            if o is None or o.get(MARK) != "map" or not _on_map(view, world, unit):
+            if unit not in there or not _on_map(view, world, unit):
                 continue
+            o, number = there[unit]
             rgb, alpha = (PICKED, 0.55) if unit == view.map_unit else (KINDS["portal"][1], 0.4)
-            _draw_batch((*_about(o), o["rewr_realm"], "map"), lambda: _triangles(o.data), rgb, alpha, o.location)
+            known = o["rewr_build"], unit, o["rewr_realm"], "map"
+            _draw_batch(known, lambda: _triangles(o.data, number), rgb, alpha, o.location)
     ends = [e for g in world.world.gaps for e in [_gap_ends(view, world, g)] if e]
     if ends:
         shader = gpu.shader.from_builtin("UNIFORM_COLOR")
@@ -1382,17 +1491,17 @@ def _bands(context, space, region, width, height):
 
 def _pair(versions, second, first=""):
     """Two builds to compare: `first`, if it has the room, or the nearest older one with other files, or the
-    nearest one at all. None: only one build has the room."""
+    nearest one at all. Uncut only if a person picked it, or if no other is there. None: only one build has the room."""
     have = _have(versions)
     if len(have) < 2 or second not in have:
         return None
     if first in have and first != second:
         return first, second
-    at = have.index(second)
-    i = at
+    at = i = have.index(second)
     while i and have[i] + "=" in versions.split():      # it has the files of the one before it
         i -= 1
-    return (have[i - 1] if i else have[at + 1] if at + 1 < len(have) else have[at - 1]), second
+    nearest = have[:i][::-1] + have[at + 1:] + have[:at][::-1]
+    return min(nearest, key=lambda b: b == "uncut"), second
 
 
 # --- side by side: the window -------------------------------------------------
@@ -1574,7 +1683,7 @@ def _after_undo(*_):
     if view.mode == "MAP":
         _start_map()
     else:
-        _MAP.clear()
+        _end_map()
     _layout()
 
 
@@ -1584,7 +1693,8 @@ def _after_load(*_):
     _RUNNING.clear()
     _SCREENS.clear()
     _CAMERAS.clear()
-    _MAP.clear()
+    _end_map()
+    _remove([o for o in _objects("map") if not _units(o)])      # version 0.2.0 had an object for each room
     view = bpy.context.scene.rewr_viewer
     if view.above:                              # the file does not have the camera of before
         _CAMERAS.update((space.as_pointer(), dict(USUAL)) for space in _spaces())
@@ -2053,7 +2163,7 @@ class REWR_VIEW_OT_map(_Shows, bpy.types.Operator):
     bl_idname = "rewr_view.map"
     bl_label = "Whole Map"
     bl_description = "All rooms of this version, or one area, each room at its place. " \
-                     "The rooms appear one after the other. Esc stops that"
+                     "The rooms appear area by area. Esc stops that"
 
     area: StringProperty(options={"SKIP_SAVE"})         # empty: all of them
 
@@ -2086,7 +2196,7 @@ class REWR_VIEW_OT_stop(bpy.types.Operator):
         return bool(_MAP.get("work"))
 
     def execute(self, context):
-        _MAP["work"] = None
+        _end_map(forget=False)
         _redraw()
         return {"FINISHED"}
 
@@ -2111,6 +2221,7 @@ class REWR_VIEW_OT_close_map(bpy.types.Operator):
         return context.scene.rewr_viewer.mode != "MAP" and bool(_objects("map"))
 
     def execute(self, context):
+        _end_map()
         _remove(_objects("map"))
         _BATCHES.clear()            # it has the rooms that were clicked
         return {"FINISHED"}
@@ -2476,6 +2587,9 @@ def _found():
            for n, p in ((n, os.path.normpath(p)) for n, p in places)]
     if not places:
         out = [("No game in %s: put a disc in its disc or proto folder" % game, "", "ERROR")]
+    names = [n for n, _ in places]
+    if "retail" in names and "uncut" not in names:
+        out.append((_label("uncut"), "Start the game once with -uncut", "INFO"))
     return out + [(n, "The viewer cannot read this disc", "ERROR") for n in bad]
 
 
@@ -2518,7 +2632,7 @@ class _Room:
             row = layout.row(align=True)
             row.operator("rewr_view.neighbours", text="Load Neighbours")
             row.prop(view, "neighbours", text="")
-        kept = _objects("map")
+        kept = _map_rooms()
         if kept:
             layout.operator("rewr_view.close_map", text="Close Map (%d rooms)" % len(kept), icon="X")
 
@@ -2885,10 +2999,12 @@ def draw_map(layout, view):
     elif _MAP.get("problem"):
         box.label(text=_MAP["problem"], icon="ERROR")
     else:
-        rooms = _objects("map")
-        box.label(text="%d rooms, %s faces" % (len(rooms), format(sum(o["rewr_count"] for o in rooms), ",")))
+        counts = [n for o in _objects("map") for n in o["rewr_counts"]]
+        box.label(text="%d rooms, %s faces" % (len(counts), format(sum(counts), ",")))
         if done < total:
             box.operator("rewr_view.load_rest", icon="FILE_REFRESH")
+    if _MAP.get("note"):
+        box.label(text=_MAP["note"], icon="INFO")
     for problem in _MAP.get("lost", ())[:5]:
         box.label(text=problem, icon="ERROR")
     if view.map_area:
@@ -2935,10 +3051,10 @@ def draw_map_room(layout, view):
     head = layout.row()
     head.scale_y = 1.3
     head.label(text=unit, icon="HOME")
-    o = next((o for o in _objects("map") if o["rewr_unit"] == unit), None)
+    o, number = _map_rooms().get(unit, (None, 0))
     box = layout.box().column(align=True)
     for name, value in (("Area", world.area[unit]), ("Doorways", len(world.world.rooms[unit].portals)),
-                        ("Faces", format(o["rewr_count"], ",") if o else "not loaded"),
+                        ("Faces", format(o["rewr_counts"][number], ",") if o else "not loaded"),
                         ("Moved by", " ".join(str(int(c)) for c in world.world.places[unit]))):
         _value_row(box, name, str(value))
     row = layout.row(align=True)
@@ -3102,7 +3218,7 @@ def unregister():
     for timer in (_read_maps, _start, _map_step):
         if bpy.app.timers.is_registered(timer):
             bpy.app.timers.unregister(timer)
-    _MAP.clear()
+    _end_map()
     if _CAMERAS:
         _above_update(SimpleNamespace(above=False), None)
     _remove_workspaces()

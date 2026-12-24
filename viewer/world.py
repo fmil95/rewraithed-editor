@@ -14,6 +14,8 @@ meet: that is a Gap.
 import struct
 from collections import deque
 from dataclasses import dataclass, field
+from functools import reduce
+from operator import or_
 from typing import Dict, List
 
 import numpy as np
@@ -81,7 +83,10 @@ def from_file(unit, drm):
         doors, first, count = d.ptr(terrain + PORTALS), d.ptr(terrain + VERTICES), d.s32(terrain + COUNT)
         portals = [_portal(d, doors + 4 + i * lvl.SIZEOF_PORTAL)
                    for i in range(d.s32(doors) if doors is not None else 0)]
-        points = np.frombuffer(d.body, "<i2", count * VERTEX // 2, first).reshape(count, -1)[:, :3].astype(int)
+        if count:
+            points = np.frombuffer(d.body, "<i2", count * VERTEX // 2, first).reshape(count, -1)[:, :3].astype(int)
+        else:                                               # a room can be only a doorway
+            points = np.array([c for p in portals for c in p.t1 + p.t2] or [(0, 0, 0)])
     except elements.BROKEN + (TypeError,) as e:             # TypeError: a pointer that must be there is NULL
         raise scene.RoomError("%s cannot be read: %s" % (unit, e)) from e
     return Doors(unit, portals, points.min(0), points.max(0))
@@ -129,16 +134,21 @@ def _join(rooms, start, near, both):
     return places
 
 
-def _depth(near, start):
-    """How many doorways the farthest room of a part is away."""
-    far, todo = {start: 0}, deque([start])
-    while todo:
-        unit = todo.popleft()
-        for to in near[unit]:
-            if to not in far:
-                far[to] = far[unit] + 1
-                todo.append(to)
-    return max(far.values())
+def _middle(part, near):
+    """The room of a part whose farthest room is the fewest doorways away. All rooms look at the same time, one doorway
+    farther in each turn: that is faster than a search from each room. A room that has seen another one has
+    its bit."""
+    rooms, known = list(part), set(part)
+    for unit in rooms:
+        new = [to for to in near[unit] if to not in known]
+        known.update(new)
+        rooms += new
+    seen, everyone = {u: 1 << i for i, u in enumerate(rooms)}, (1 << len(rooms)) - 1
+    while True:
+        for unit in part:
+            if seen[unit] == everyone:
+                return unit
+        seen = {u: reduce(or_, (seen[to] for to in near[u]), bits) for u, bits in seen.items()}
 
 
 def _gaps(rooms, places):
@@ -170,7 +180,7 @@ def layout(rooms, start=None):
         parts.sort(key=len, reverse=True)
         for i, part in enumerate(parts):
             if len(part) > 2:
-                parts[i] = _join(rooms, min(part, key=lambda u: _depth(both, u)), near, both)
+                parts[i] = _join(rooms, _middle(part, both), near, both)
     world = World(rooms, {}, [list(p) for p in parts])
     for part in parts:
         world.places.update(part)

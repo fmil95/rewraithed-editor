@@ -8,6 +8,7 @@
     atlas     a room's texture pages in one picture
     scene     one room as arrays, and rooms joined through their doorways
     world     the place of each room on a map of the whole build
+    joined    rooms joined to a few large parts, read by a process of its own
     picture   pictures as .png files
     compare   what is not the same in two versions of a room
     elements  what is in a room (doorways, triggers, objects, paths...), each with its links
@@ -19,6 +20,8 @@ scripts that import each other by name.
 
 import os
 import sys
+
+VERSION = (0, 3, 0)         # the add-on's (blender/rewraithed_viewer.py): it takes no library of another one
 
 _TOOLS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "leveldump")
 

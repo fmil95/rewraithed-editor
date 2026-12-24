@@ -18,6 +18,7 @@ bl_info = {
     "category": "Import-Export",
 }
 
+import glob
 import hashlib
 import importlib
 import json
@@ -123,9 +124,11 @@ def _prototype_discs():
     root = os.path.dirname(_tools_dir())
     if not root or not _game_dir() or not os.path.isfile(os.path.join(root, "viewer", "sources.py")):
         return []
-    if root not in sys.path:
-        sys.path.append(root)
-    return importlib.import_module("viewer.sources").prototypes(_game_dir())
+    sys.path.insert(0, root)            # only if the viewer has not loaded it: it can have another folder
+    try:
+        return importlib.import_module("viewer.sources").prototypes(_game_dir())
+    finally:
+        sys.path.remove(root)
 
 
 def _disc_path():
@@ -135,6 +138,27 @@ def _disc_path():
 def _game_exe():
     """The game the editor plays: the one of the disc it reads."""
     return _found_disc()[1]
+
+
+def _appimage():
+    """On Linux the newest Rewraithed AppImage in the folder, which has both games in it. Else ""."""
+    names = glob.glob("Rewraithed*", root_dir=_game_dir()) if sys.platform.startswith("linux") else ()
+    paths = [os.path.join(_game_dir(), name) for name in names]
+    return max(filter(_is_appimage, paths), key=os.path.getmtime, default="")
+
+
+def _is_appimage(path):
+    """By the mark in the file: its name can have any end."""
+    if not os.path.isfile(path):
+        return False
+    with open(path, "rb") as f:
+        return f.read(11)[8:] == b"AI\x02"
+
+
+def _game_command():
+    """The start of the command that plays the game."""
+    app = _appimage()
+    return [app, "--game", os.path.splitext(_game_exe())[0]] if app else [os.path.join(_game_dir(), _game_exe())]
 
 
 def _tools_dir():
@@ -251,21 +275,13 @@ def _found():
     problem = _setup_problem()
     if problem:
         return [(problem, "", "ERROR")]
-    waiting, root = _waiting(), _proto_dir()
-    place = {d: os.path.relpath(os.path.dirname(image), root) for d, image in waiting}
+    waiting = [(d, os.path.relpath(os.path.dirname(image), _game_dir()).replace(os.sep, "/")) for d, image in _waiting()]
     protos = sorted([(d, "Ready to edit") for d in _proto_versions()] +
-                    [(d, "Found in proto/%s. Look at it in the level viewer" % p if p != "." else
-                      "Found in proto. Look at it in the level viewer") for d, p in place.items()])
+                    [(d, "Found in %s. Look at it in the level viewer" % folder) for d, folder in waiting])
     rows = [(MAIN, "Ready to edit")] + protos + [(LOST, "Ready to edit")] * _lost_ready()
     out = [(_ver_label(v), text, "CHECKMARK") for v, text in rows]
     if waiting:
         out.append(("", "To edit a prototype, press Load Earlier Areas in the launcher", "INFO"))
-        # the launcher passes over a folder that has another name, and a disc without a folder
-        names = ["%s to %s" % (p, d) for d, p in place.items() if p not in (d, ".")]
-        if names:
-            out.append(("", "First rename its folder: " + ", ".join(names), "BLANK1"))
-        if "." in place.values():
-            out.append(("", "First put each disc in a folder of its own, with its date as the name (1999-02-04)", "BLANK1"))
     return out
 
 
@@ -303,11 +319,12 @@ def _unit_work(*parts):
 
 def _setup_problem():
     if not _game_dir() or not os.path.isdir(_game_dir()):
-        return "Set the Rewraithed Folder (the one with rewraithed.exe) in the add-on's preferences"
+        return "Set the Rewraithed Folder (the one that you play Rewraithed from) in the add-on's preferences"
     if not _disc_path() or not os.path.isfile(_disc_path()):
         return "No disc: put the Retail one in the disc folder of the Rewraithed Folder"
-    if not os.path.isfile(os.path.join(_game_dir(), _game_exe())):
-        return "The Rewraithed Folder has no %s (for the disc %s)" % (_game_exe(), os.path.basename(_disc_path()))
+    if not os.path.isfile(_game_command()[0]):
+        return "The Rewraithed Folder has no %s%s (for the disc %s)" % (
+            "Rewraithed AppImage and no " * sys.platform.startswith("linux"), _game_exe(), os.path.basename(_disc_path()))
     if not _tools_dir() or not os.path.isfile(os.path.join(_tools_dir(), "levelpatch.py")):
         return "Set the Rewraithed Editor Folder (the one with leveldump) in the add-on's preferences"
     return None
@@ -317,7 +334,7 @@ class RewraithedPreferences(bpy.types.AddonPreferences):
     bl_idname = _addon_key()
 
     game_dir: StringProperty(name="Rewraithed Folder", subtype="DIR_PATH",
-                             description="The folder with rewraithed.exe. The disc is found in it, and your edits go "
+                             description="The folder that you play Rewraithed from. The disc is found in it, and your edits go "
                                          "into its mods folder. Example: C:\\Games\\Rewraithed. "
                                          "Empty: the viewer's setting")
     tools_dir: StringProperty(name="Rewraithed Editor Folder", subtype="DIR_PATH",
@@ -2698,9 +2715,9 @@ class REWR_OT_launch(_ToolOperator, bpy.types.Operator):
             return {"CANCELLED"}
         s = context.scene
         unit = s.rewr_open_unit or s.rewr_unit.strip().lower()
-        cmd = [os.path.join(_game_dir(), _game_exe()), "-area", unit, "-skipmenu", "-skiplogos"]
+        cmd = _game_command() + ["-area", unit, "-skipmenu", "-skiplogos"]
         if os.path.dirname(_disc_path()) not in [os.path.join(_game_dir(), *parts) for parts, _ in DISC_FOLDERS]:
-            cmd += ["-cd", _disc_path()]            # the game looks in those folders only
+            cmd += ["-cd", _disc_path()]            # an older game looks in those folders only
         if _ver() == LOST:
             cmd += ["-earlierareas", "lost"]
         elif _ver() != MAIN:

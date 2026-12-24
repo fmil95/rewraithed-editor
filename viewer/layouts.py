@@ -1,12 +1,12 @@
 """Levels of the prototypes, in the layout that leveldump/level.py reads.
 
 A level tells its build with a version word, whose place moved when the Level
-struct grew. Up to April 1999 four structs were different from those of July:
+struct grew. Up to May 1999 four structs were different from those of July:
 
-    Level        shorter: no fog for each realm and no texture block (February)
+    Level        shorter up to April. February has no fog for each realm and no texture block
     Terrain      three pointers more, a padding word less
     TextureFT3   a colour word more (February)
-    Intro        a pointer more (February)
+    Intro        a pointer more (February 4)
 
 read() puts a July Level in front of the old image, and the other three behind
 it. The rest stays as it is, also the signals that July does not know
@@ -28,6 +28,7 @@ from . import signals
 
 LEVEL, TERRAIN, TEXTURE, INTRO = 0x188, 0x54, 0xC, 0x4C      # sizes in July
 VERSION, NAME, BLOCK, NUMBER = 0xF0, 0x98, 0x9C, 0xF8        # Level.versionNumber, worldName, vramSize, streamUnitID
+SIGNALS = 0x50          # Terrain.signals
 FACE = 12
 CRM_BLOCK = 20          # a .crm names its block of video memory: x, y, width, height
 
@@ -53,16 +54,22 @@ class Layout:
     intro: Optional[Struct] = None
 
 
+FEBRUARY_TERRAIN = Struct(0x5C, ((0x8, 0x8, 0x24), (0x30, 0x30, 0xC), (0x44, 0x3C, 0x18)))
+FEBRUARY_TEXTURE = Struct(0x10, ((0, 0, 0xC),))
+APRIL_TERRAIN = Struct(0x5C, ((0, 0, 0x2C), (0x30, 0x30, 0xC), (0x44, 0x3C, 0x18)))
+
 JULY = Layout("july", 0x3C20413B, signals.JULY)     # retail has the same one
 LAYOUTS = (
     Layout("february", 0x3C204129, signals.FEBRUARY,
            Struct(0x170, ((0, 0, 0x48), (0x48, 0x50, 4), (0x50, 0x58, 0x44), (0x9C, 0xA4, 0x44), (0xE0, 0xF0, 0x90))),
-           Struct(0x5C, ((0x8, 0x8, 0x24), (0x30, 0x30, 0xC), (0x44, 0x3C, 0x18))),
-           Struct(0x10, ((0, 0, 0xC),)),
+           FEBRUARY_TERRAIN, FEBRUARY_TEXTURE,
            Struct(0x50, ((0, 0, 0x18), (0x1C, 0x18, 0x34)))),
+    Layout("february 16", 0x3C204131, signals.FEBRUARY,
+           Struct(0x174, ((0, 0, 0x4C), (0x4C, 0x50, 4), (0x54, 0x58, 0x44), (0xA0, 0xA4, 0x44), (0xE4, 0xF0, 0x90))),
+           FEBRUARY_TERRAIN, FEBRUARY_TEXTURE),
     Layout("april", 0x3C204137, signals.APRIL,
-           Struct(0x178, ((0, 0, 0xE8), (0xE8, 0xF0, 0x90))),
-           Struct(0x5C, ((0, 0, 0x2C), (0x30, 0x30, 0xC), (0x44, 0x3C, 0x18)))),
+           Struct(0x178, ((0, 0, 0xE8), (0xE8, 0xF0, 0x90))), APRIL_TERRAIN),
+    Layout("may", 0x3C204139, signals.APRIL, terrain=APRIL_TERRAIN),
     JULY,
 )
 
@@ -99,9 +106,16 @@ def read(drm, crm=None):
     """The Source of a unit's .drm. A file without a known version is read as one of July."""
     d = Drm(drm)
     layout = find(d.body)
-    if layout is None or layout is JULY:
+    if layout is None or layout is JULY or _is_converted(d, layout):
         return Source(drm)
     return _to_july(d, crm, layout)
+
+
+def _is_converted(d, layout):
+    """True for a level that the port's launcher has put into July's layout. The old version word stays in it, and
+    May's is at July's place. Only a level as it is on the disc has the pointer to its signals at the old place."""
+    terrain = d.ptr(0)
+    return terrain is not None and not d.is_ptr(terrain + layout.terrain.old(SIGNALS))
 
 
 def _to_july(d, crm, layout):

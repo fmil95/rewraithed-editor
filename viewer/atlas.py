@@ -77,12 +77,15 @@ class Atlas:
     boxes: np.ndarray       # for each page: u0, v0, u1, v1 in the page
     places: np.ndarray      # for each page: x, y in the picture
 
+    def texels(self, corners, texture):
+        """Texel corners (faces, 3, 2) of faces with page number `texture` as places in the picture, from the top.
+        In the middle of the texel, so no face shows a neighbour's texels."""
+        return corners - self.boxes[texture, None, :2] + self.places[texture, None] + 0.5
+
     def uv(self, corners, texture):
-        """Texel corners (faces, 3, 2) of faces with page number `texture` as UVs of
-        the picture, v up. In the middle of the texel, so no face shows a
-        neighbour's texels."""
+        """The same as UVs of the picture, v up."""
         h, w = self.image.shape[:2]
-        at = corners - self.boxes[texture, None, :2] + self.places[texture, None] + 0.5
+        at = self.texels(corners, texture)
         return np.stack([at[..., 0] / w, 1 - at[..., 1] / h], -1)
 
 
