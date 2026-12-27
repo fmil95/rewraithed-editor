@@ -12,6 +12,7 @@ import tempfile
 import time
 import traceback
 from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -49,6 +50,9 @@ add_unit("test10", door=1, to="test8,1", **rooms.marked(       # a wall, a floor
     (rooms.WALL, rooms.CLIMB), ([(600, -300, 0), (900, -300, 0), (900, 0, 0), (600, 0, 0)], rooms.CLIMB),
     (rooms.BARS, rooms.GATE, 6, (0, 0, 50)), morph={0: [(0, 0, -20)], 2: [(-40, 0, 0)]}))
 add_unit("test9", to="test12,1", more=[(5, "test8,1", (0, 0, 0)), (6, "warpgate,1", (0, 0, 0)), (7, "test9,2", (0, 0, 0))])
+add_unit("test11", door=1, to="test8,1", flags=0x2 | 0x10 | 0x40)         # outdoors
+add_unit("test12", door=1, to="test8,1", theme=None, flags=0, raziel=dict.fromkeys(("material", "spectral")),
+         lights={"material": [rooms.LAMPS], "spectral": []}, trees=[(*rooms.TREES[0], 0x40), *rooms.TREES[1:]])     # a sunbeam
 open(os.path.join(GAME.name, "lost", "index.txt"), "w").close()
 
 spec = importlib.util.spec_from_file_location("rewraithed_viewer", os.path.join(EDITOR, "blender", "rewraithed_viewer.py"))
@@ -528,6 +532,157 @@ def test_a_file_that_changes():
     open_room("test1")
 
 
+def room_colours():
+    data = addon._objects("room")[0].data.color_attributes["Col"].data
+    out = np.zeros(4 * len(data), "f")
+    data.foreach_get("color_srgb", out)
+    return np.round(out.reshape(-1, 4)[:, :3] * 255).astype(int).tolist()
+
+
+def sky():
+    """The background colour, as a screen shows it, or None without the add-on's world."""
+    world = bpy.context.scene.world
+    if not world or not world.get(addon.MARK):
+        return None
+    node = next(n for n in world.node_tree.nodes if n.type == "BACKGROUND")
+    return tuple(round(c ** (1 / 2.2) * 255) for c in node.inputs[0].default_value[:3])
+
+
+def shows_world():
+    return {s.shading.use_scene_world for s in addon._spaces()}
+
+
+def test_the_time_of_day():
+    daylight, users = addon._library("daylight"), bpy.context.scene.world.name
+    open_room("test11")
+    room = addon._room("lost", "test11")
+    own = room.colours["material"].tolist()
+    view.hour = 6.5
+    assert room_colours() == own and sky() is None, "the time of day is off"
+    view.clock = True
+    assert room_colours() == daylight.colours(room, "material", 390).tolist() != own
+    assert sky() == rooms.DAY_BACKGROUND[1] and shows_world() == {True}, (sky(), shows_world())
+    bpy.data.orphans_purge(do_recursive=True)           # as the level editor does, and Blender when it saves
+    view.hour = 24
+    assert room_colours() == daylight.colours(room, "material", 0).tolist() and sky() == rooms.DAY_BACKGROUND[0]
+    view.realm = "SPECTRAL"
+    assert room_colours() == room.colours["spectral"].tolist() and sky() == rooms.SPECTRAL_BACKGROUND
+    view.realm = "MATERIAL"
+    assert room_colours() == daylight.colours(room, "material", 0).tolist(), "back in the material realm it is noon"
+    open_room("test12")
+    room = addon._room("lost", "test12")
+    assert room_colours() == daylight.colours(room, "material", 0).tolist() != room.colours["material"].tolist()
+    assert sky() == rooms.BACKGROUND
+    bpy.ops.ed.undo_push(message="Night")
+    v = scene_view()
+    v.clock = False
+    assert room_colours() == room.colours["material"].tolist()
+    assert (bpy.context.scene.world.name, shows_world()) == (users, {False}), "the user's own world is not back"
+    assert not [w for w in bpy.data.worlds if w.get(addon.MARK)]
+    bpy.ops.ed.undo_push(message="Off")
+    bpy.ops.ed.undo()
+    v = scene_view()
+    assert v.clock and sky() == rooms.BACKGROUND and shows_world() == {True}
+    bpy.ops.ed.redo()
+    v = scene_view()
+    assert not v.clock and sky() is None and shows_world() == {False}
+
+
+def test_the_time_of_day_without_a_world():
+    users, bpy.context.scene.world = bpy.context.scene.world, None
+    view.clock = True
+    assert sky() == rooms.BACKGROUND
+    view.clock = False
+    assert bpy.context.scene.world is None
+    bpy.context.scene.world = users
+
+
+def test_the_time_of_day_of_joined_rooms():
+    open_room("test11")
+    view.clock, view.hour = True, 0
+    bpy.ops.rewr_view.neighbours()
+    assert sky() == rooms.DAY_BACKGROUND[0]
+    open_room("test1")
+    assert sky() == rooms.BACKGROUND
+    addon._close_room(view)
+    assert sky() is None and not addon._objects() and not view.items and view.open_unit == "", "something is left"
+    view.clock, view.hour = False, 12
+    open_room("test1")
+
+
+def test_the_brightness_of_the_game():
+    """128 leaves a texel as it is, and 64 makes its number on the screen half as big."""
+    material = addon._objects("room")[0].data.materials[0]
+    factor, = (n.inputs[3].default_value for n in material.node_tree.nodes if n.type == "VECT_MATH" and n.operation == "SCALE")
+    for number, want in ((128, 1), (64, 0.5)):
+        got = ((number / 255) ** 2.2 * factor) ** (1 / 2.2)
+        assert abs(got - want) < 0.01, (number, got)
+
+
+def test_a_room_that_changed_on_the_disk():
+    open_room("test11")
+    key = next(k for k, room in addon._ROOMS.items() if room.unit == "test11")
+    was = addon._ROOMS[key]
+    addon._ROOMS[key] = replace(was, vertex=was.vertex[:-1])
+    try:
+        for change in (lambda: addon._set_time_of_day(view), lambda: addon._set_realm("spectral")):
+            try:
+                change()
+                raise AssertionError("other vertices went into the mesh")
+            except addon.ViewError as e:
+                assert "test11 has changed" in str(e), e
+    finally:
+        addon._ROOMS[key] = was
+    open_room("test1")
+
+
+def test_music_and_light():
+    def texts(f, unit):
+        open_room(unit)
+        return drawn(f, view, addon._known("lost", unit))
+    music = texts(addon.draw_music, "test1")
+    assert music == ["Pillars and Tombs (pl)", "Mood", "Suspense", "Flags", "Glyph room", "0x800"], music
+    music = texts(addon.draw_music, "test11")
+    assert music[2:] == ["Combat", "Flags", "Outdoors", "Always day"], music
+    music = texts(addon.draw_music, "test12")
+    assert music == ["No music of its own", "Mood", "Calm", "Flags", "None"], music
+    lights = texts(addon.draw_lights, "test1")
+    assert lights == ["Lights, material realm", "Raziel", "From east", "100 0 0", "From south, 45\u00b0 up", "0 50 10", "Off", "0 0 0",
+                      "Group 0: lamp #2", "From above", "20 40 60", "From north-west, 53\u00b0 up", "1 2 3", "Off", "0 0 0",
+                      "Group 1: lamp #1", *("From east", "100 0 0", "From south, 45\u00b0 up", "0 50 10", "Off", "0 0 0")], lights
+    view.realm = "SPECTRAL"
+    lights = [x for x in drawn(addon.draw_lights, view, addon._known("lost", "test1")) if x[:5] == "Group"]
+    assert lights == ["Group 0: lamp #1", "Group 3: lamp #2"], lights
+    lights = [x for x in texts(addon.draw_lights, "test12") if x[:5] in ("Group", "Razie")]
+    assert lights == ["Raziel: the light of group 0", "Group 0: lamp #1, as in the material realm", "Group 3: lamp #2"], lights
+    view.realm = "MATERIAL"
+    clock = {u: texts(addon.draw_clock, u)[-1] for u in ("test1", "test11", "test12")}
+    assert list(clock.values()) == ["This room does not follow the clock", "In the game only with -uncut",
+                                    "Only its sunbeams follow the clock"], clock
+    view.clock, view.hour = True, 18.25
+    assert drawn(addon.draw_clock, view, addon._known("lost", "test12"))[0] == "18:15, dusk"
+    view.hour = 24
+    assert drawn(addon.draw_clock, view, addon._known("lost", "test12"))[0] == "0:00, night"
+    view.clock, view.hour = False, 12
+    assert [addon._from_where(*way) for way in ((0, 0, -5), (-9, -9, -1), (0, 0, 0), (9, 9, 0), (9, -9, 0), (-9, 0, 0), (0, 9, 0))] == \
+        ["below", "south-west, 4\u00b0 down", "nowhere", "north-east", "south-east", "west", "north"]
+    open_room("test1")
+
+
+def test_the_events_that_change_the_music():
+    room = addon._known("lost", "test1")
+    event = next(e for e in room.elements if e.kind == "event")
+    was, event.script = event.script, event.script + "\n    GAME.SETMUSICMODIFIER = 13"
+    try:
+        assert drawn(addon.draw_music, view, room)[-2:] == ["Events that change it", event.label]
+    finally:
+        event.script = was
+
+
+def test_the_button_needs_the_level_editor():
+    assert not bpy.ops.rewr_view.edit.poll() and "add-on" in addon._why_not_edit(view)
+
+
 def test_saved_file():
     path = os.path.join(GAME.name, "saved.blend")
     bpy.ops.wm.save_as_mainfile(filepath=path)
@@ -916,13 +1071,13 @@ def test_the_panels_of_the_columns():
     show("mode", "LEVEL")
     select("test1/event:1")
     assert (names(left, context), names(right, context)) == \
-        (["Rewraithed Viewer", "Maps", "Overlays", "Elements"], ["Inspector", "Linked to"]), names(left, context)
+        (["Rewraithed Viewer", "Maps", "Overlays", "Elements"], ["Inspector", "Linked to", "Music and Light"]), names(left, context)
     assert not names(left, away) + names(right, away)
     show("mode", "COMPARE")
     show("compare_view", "OVERLAY")
-    assert names(right, context) == ["What changed"], names(right, context)
+    assert names(right, context) == ["What changed", "Music and Light"], names(right, context)
     show("compare_view", "TOGGLE")
-    assert names(right, context) == ["What changed", "Inspector", "Linked to"], names(right, context)
+    assert names(right, context) == ["What changed", "Inspector", "Linked to", "Music and Light"], names(right, context)
     addon._show_panels()
     assert {p: p.__dict__.get("poll") for p in before} == before, "a panel is not as it was"
     addon._hide_panels()                                        # unregister() has to put them back too

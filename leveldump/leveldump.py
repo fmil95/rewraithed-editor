@@ -22,6 +22,7 @@ import analyze  # noqa: E402
 import disc  # noqa: E402
 import level as lvl  # noqa: E402
 import objexport  # noqa: E402
+import roomsettings  # noqa: E402
 
 
 def _hist(values, buckets):
@@ -229,7 +230,7 @@ def main(argv=None):
     src.add_argument("--drm", nargs="+", help="level .drm file(s) already extracted")
     ap.add_argument("units", nargs="*", help="unit names to read from the disc, e.g. under1 city9")
     ap.add_argument("--bigfile", default="BIGFILE.DAT", help="name of the bigfile on the disc")
-    ap.add_argument("--obj", metavar="DIR", help="write <unit>_material.obj and <unit>_spectral.obj")
+    ap.add_argument("--obj", metavar="DIR", help="write <unit>_material.obj, <unit>_spectral.obj and <unit>_room.json (its music and lights)")
     ap.add_argument("--scale", type=float, default=0.01, help="OBJ scale factor (default 0.01)")
     ap.add_argument("--no-textures", action="store_true", help="OBJ without UVs and texture pages")
     ap.add_argument("--crm", help="the unit's .crm (textures) when reading a --drm file")
@@ -276,6 +277,10 @@ def main(argv=None):
                     crm = f.read()
             for path in objexport.export(L, args.obj, unit, args.scale, crm=crm):
                 print("wrote", path)
+            path = os.path.join(args.obj, unit + "_room.json")
+            with open(path, "w") as f:
+                json.dump(roomsettings.room(L, bf.cd.program() if args.disc else b""), f)
+            print("wrote", path)
         if args.json:
             path = args.json
             if len(inputs) > 1 or os.path.isdir(path):

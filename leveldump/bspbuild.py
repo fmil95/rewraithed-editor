@@ -26,7 +26,8 @@ from levelpatch import verify  # noqa: E402
 
 
 def check(data, segments, label):
-    L, bad = verify(data)
+    L, faults = verify(data)
+    bad = [text for _, text in faults.values()]
     t = L.terrain
     stats = [analyze.walk(tr) for tr in t.trees]
     owner, overlaps = analyze.face_coverage(L, stats)

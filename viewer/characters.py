@@ -48,6 +48,7 @@ NAMES = {
 PLAYER = "raziel"           # no level lists him: the game always has him
 MONSTER, RAZIEL = 0xACE000, 0x00BB      # the upper bits of the first word of their data. The lower ones are a version
 BONES = 20
+DIRECTIONS, DIRECTION_OFF = 100, 12        # of directions(): the shortest run, and how far a length can be off
 BODY = 10                   # faces: a soul is a monster too, but it is only a spark
 
 OBJECTS = 0x8C              # Level.objectNameList in July
@@ -97,6 +98,7 @@ class Model:
     uv: np.ndarray              # (faces, 3, 2)
     image: np.ndarray           # (height, width, 4) bytes, the top row first. A face without a texture is on a white texel
     problems: List[str]
+    normals: np.ndarray         # each vertex's number in directions()
 
     def rest(self):
         """(where each vertex is, where each bone is), without an animation."""
@@ -273,6 +275,19 @@ def from_files(name, build, drm, number=0, texels=None, problem="no .crm: it has
         raise CharacterError("%s (%s) cannot be read: %s" % (name, build, e)) from e
 
 
+def directions(program):
+    """The table that a vertex has its normal from (gNormalList), (count, 3) with 1 as the length, or None. It is in the
+    game's program (disc.CdImage.program): the longest run of directions with a length of one."""
+    best = ()
+    for start in (0, 4):                    # three shorts and one that is free, on a whole word
+        rows = np.frombuffer(program[start:].ljust(8, b"\0"), "<i2", max(len(program) - start, 8) // 8 * 4).reshape(-1, 4)
+        others = np.flatnonzero(np.abs(np.linalg.norm(rows[:, :3].astype(float), axis=1) - 4096) > DIRECTION_OFF)
+        ends = np.concatenate([[-1], others, [len(rows)]])
+        longest = np.diff(ends).argmax()
+        best = max(best, rows[ends[longest] + 1:ends[longest + 1]], key=len)
+    return best[:, :3] / 4096 if len(best) >= DIRECTIONS else None
+
+
 def _list(d, at, struct_):
     """The structs of a list: its count, and 4 bytes behind that the pointer to it."""
     count = d.s32(at)
@@ -314,4 +329,4 @@ def _model(name, build, d, number, model, texels, problems):
         uv = atlas.uv(places, texture)
         uv[plain] = 0.5 / np.array(image.shape[1::-1])
     return Model(name, build, number, vertices["at"].astype(int), bone, segments["at"].astype(int),
-                 segments["parent"].tolist(), corners[kept], colours, uv, image, problems)
+                 segments["parent"].tolist(), corners[kept], colours, uv, image, problems, vertices["normal"].astype(int))

@@ -78,14 +78,24 @@ class CdImage:
             yield name, ext_lba, ext_size, bool(flags & 2)
             pos += rec_len
 
-    def find(self, path):
-        """Return (lba, size) of an ISO 9660 file, e.g. 'BIGFILE.DAT' or 'DIR\\FILE'."""
+    def _root(self):
+        """(lba, size) of the top folder."""
         pvd = self.read_sectors(16, 1)
         if pvd[1:6] != b"CD001":
             raise ValueError("no ISO 9660 primary volume descriptor")
         root = pvd[156:156 + 34]
-        lba = struct.unpack_from("<I", root, 2)[0]
-        size = struct.unpack_from("<I", root, 10)[0]
+        return struct.unpack_from("<I", root, 2)[0], struct.unpack_from("<I", root, 10)[0]
+
+    def program(self):
+        """The game's program, by its first bytes: each disc has another name for it. b"": there is none."""
+        for _, lba, size, is_dir in self._dir_records(*self._root()):
+            if not is_dir and self.read(lba, 0, 8) == b"PS-X EXE":
+                return self.read(lba, 0, size)
+        return b""
+
+    def find(self, path):
+        """Return (lba, size) of an ISO 9660 file, e.g. 'BIGFILE.DAT' or 'DIR\\FILE'."""
+        lba, size = self._root()
         parts = [p for p in path.replace("/", "\\").split("\\") if p]
         for i, part in enumerate(parts):
             want = part.upper()

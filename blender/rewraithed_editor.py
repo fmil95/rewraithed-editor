@@ -1,8 +1,9 @@
 """Rewraithed level editor: a Blender panel around the leveldump tools.
 
-Open a unit from the game, edit its geometry, textures and objects in Blender,
-and install the result into the port's mods folder, from one panel in the 3D
-view's sidebar (N key, "Rewraithed" tab). See editor/blender/README.md.
+Open a unit from the game, edit its geometry, textures, objects, music and
+lights in Blender, and install the result into the port's mods folder, from one
+panel in the 3D view's sidebar (N key, "Rewraithed" tab). See
+editor/blender/README.md.
 
 The work is done by the command-line tools in editor/leveldump, run with
 Blender's own Python, so nothing else needs installing.
@@ -11,7 +12,7 @@ Blender's own Python, so nothing else needs installing.
 bl_info = {
     "name": "Rewraithed level editor",
     "author": "rewraithed",
-    "version": (0, 5, 0),
+    "version": (0, 6, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar > Rewraithed",
     "description": "Edit Soul Reaver prototype levels for the rewraithed PC port",
@@ -20,7 +21,7 @@ bl_info = {
 
 import glob
 import hashlib
-import importlib
+import importlib.util
 import json
 import math
 import os
@@ -28,14 +29,17 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
+from types import SimpleNamespace
 
 import bpy
 import bpy.utils.previews
 from bpy.app.handlers import persistent
-from bpy.props import (BoolProperty, IntVectorProperty, CollectionProperty, EnumProperty, FloatProperty, IntProperty,
-                       StringProperty)
+from bpy.props import (BoolProperty, IntVectorProperty, CollectionProperty, EnumProperty, FloatProperty,
+                       FloatVectorProperty, IntProperty, StringProperty)
 from mathutils import Vector
+from mathutils.interpolate import poly_3d_calc
 
 LOG_NAME = "Rewraithed log"
 SCALE = 0.01
@@ -124,9 +128,15 @@ def _prototype_discs():
     root = os.path.dirname(_tools_dir())
     if not root or not _game_dir() or not os.path.isfile(os.path.join(root, "viewer", "sources.py")):
         return []
+    return _library("sources").prototypes(_game_dir())
+
+
+def _library(name):
+    """A module of the viewer's library."""
+    root = os.path.dirname(_tools_dir())
     sys.path.insert(0, root)            # only if the viewer has not loaded it: it can have another folder
     try:
-        return importlib.import_module("viewer.sources").prototypes(_game_dir())
+        return importlib.import_module("viewer." + name)
     finally:
         sys.path.remove(root)
 
@@ -525,6 +535,7 @@ def _export_obj(path, objects, context, materials, collection=None):
 def _game_look(material):
     """Draw a material the way the game does: texture times vertex colour
     (128 = unchanged, so times 2), unlit, sharp texels, palette colour 0 clear.
+    The game doubles the numbers of the screen, and Blender multiplies linear colours.
     Only the node setup changes; the material's name, which the tools read, stays."""
     material.use_nodes = True
     nt = material.node_tree
@@ -543,7 +554,7 @@ def _game_look(material):
     twice.data_type = "RGBA"
     twice.blend_type = "MULTIPLY"
     twice.inputs[0].default_value = 1.0
-    twice.inputs[7].default_value = (2.0, 2.0, 2.0, 1.0)
+    twice.inputs[7].default_value = (*[2 ** 2.2] * 3, 1.0)
     twice.location = (300, 0)
     emit = nt.nodes.new("ShaderNodeEmission")
     emit.location = (500, 0)
@@ -615,6 +626,426 @@ def _set_realm(scene, realm):
 
 def _realm_update(self, context):
     _set_realm(context.scene, self.rewr_realm)
+    if self.rewr_light_of not in {item[0] for item in _light_items(self, context)}:
+        self.rewr_light_of = "RAZIEL"       # the other realm does not have that group
+    _light_changed()
+
+
+# --- the room's settings --------------------------------------------------------
+#
+# The scene keeps what the file has ("rewr_room", as leveldump.py wrote it) and what the boxes show. So a flag that no
+# box shows stays, and so does a prototype's longer name of a theme.
+
+_ROOM_SETTINGS = {}         # path -> its module
+
+
+def _room_settings():
+    """leveldump/roomsettings.py of the settings' folder. Not by its name: the viewer can have another folder."""
+    path = os.path.join(_tools_dir(), "roomsettings.py")
+    if path not in _ROOM_SETTINGS:
+        spec = importlib.util.spec_from_file_location("rewraithed_editor_roomsettings", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _ROOM_SETTINGS[path] = module
+    return _ROOM_SETTINGS[path]
+
+
+def _room_file(scene):
+    """The settings that the open unit's file has, or None."""
+    return json.loads(scene.get("rewr_room") or "null")
+
+
+def _show_room(scene, path):
+    """Fill the boxes from <unit>_room.json. Older tools do not write it: then they are empty."""
+    scene["rewr_room"] = ""
+    if os.path.isfile(path):
+        with open(path) as f:
+            scene["rewr_room"] = f.read()
+        _show_music(scene, _room_file(scene))
+    _show_lights(scene, _room_file(scene) or {})
+
+
+def _room(scene):
+    """The settings as the boxes have them, for levelpatch.py, or None."""
+    room = _room_file(scene)
+    return room and {**room, **_music(scene, room), **_lights(scene, room)}
+
+
+# --- music ----------------------------------------------------------------------
+
+OLD_THEME = 1               # its number in the menu. The others have that of their two letters
+_MENUS = {}         # Blender does not keep the texts of a menu that a function makes
+
+
+def _theme_items(self, context):
+    room = _room_file(self)
+    items = [("NONE", "None", "The game keeps on playing the music of the room before", 0)]
+    if room:
+        themes = _room_settings().THEMES
+        if room["theme"] and room["theme"].lower() not in themes:
+            items.append(("OLD", "%s (old name)" % room["theme"], "The name that this prototype has for its music", OLD_THEME))
+        items += [(key, name, "", int.from_bytes(key.encode(), "big")) for key, name in sorted(themes.items(), key=lambda t: t[1])]
+    _MENUS["theme"] = items
+    return items
+
+
+def _mood_items(self, context):
+    _MENUS["mood"] = [("Calm", "Calm", "", 0)]
+    if _room_file(self):
+        _MENUS["mood"] += [(name, name, "", bit) for name, bit in reversed(_room_settings().MOODS)]
+    return _MENUS["mood"]
+
+
+def _piece_items(self, context):
+    _MENUS["piece"] = [(name, name, "", bit) for bit, name in _room_settings().PIECES] if _room_file(self) else []
+    return _MENUS["piece"]
+
+
+def _show_music(scene, room):
+    s, theme = _room_settings(), room["theme"].lower()
+    scene.rewr_theme = theme if theme in s.THEMES else "OLD" if theme else "NONE"
+    scene.rewr_mood = s.mood(room["flags"]) or "Calm"
+    scene.rewr_pieces = {name for bit, name in s.PIECES if room["flags"] & bit}
+
+
+def _music(scene, room):
+    """The theme and the flags as the box has them."""
+    theme = room["theme"]
+    if scene.rewr_theme not in ("OLD", theme.lower()):
+        theme = "" if scene.rewr_theme == "NONE" else scene.rewr_theme
+    return {"theme": theme, "flags": _room_settings().choose(room["flags"], scene.rewr_mood, scene.rewr_pieces)}
+
+
+def _music_hints(scene):
+    """What the choice in the box does that its names do not tell."""
+    music, s = _music(scene, _room_file(scene)), _room_settings()
+    out = s.missing(music["theme"].lower(), music["flags"])
+    if not music["theme"]:
+        out.append("The music of the room before goes on")
+    if music["flags"] & s.OUTDOORS:
+        out += ["Outdoors: the sun burns vampires here", "With -uncut the light follows the clock"]
+    return out
+
+
+def _draw_hints(layout, context, texts):
+    """Lines under the settings of a box, cut to the width of the sidebar."""
+    letters = max(int((context.region.width / context.preferences.system.ui_scale - 75) / 6.5), 15)
+    col = layout.column(align=True)
+    for text in texts:
+        for i, line in enumerate(textwrap.wrap(text, letters)):
+            col.label(text=line, icon="BLANK1" if i else "INFO")
+
+
+def _has_uncut_version(unit):
+    """Whether a game with -uncut plays its own version of a room, and not the one in the mods folder."""
+    return _ver() == MAIN and _game_exe() == "rewraithed.exe" and \
+        os.path.isfile(os.path.join(_game_dir(), "uncut", *_level_path(unit).split("\\")))
+
+
+# --- lights ---------------------------------------------------------------------
+#
+# A light is three lamps. The scene has one for each group of each realm, and Raziel's own ones: "material 0",
+# "spectral raziel". A lamp keeps the numbers that it came with, so one that nobody touches is saved as it was.
+
+FULL = 4096                                     # a length of one, and the largest part of a colour
+RAZIEL = "raziel"
+STANDS = ("creature", "boss", "start")          # who gets the grey of the ground below. All others get AMBIENT
+AMBIENT, GROUND_BELOW = 48, 1280                # the ground counts up to so many game units below
+LAMP_STEP = 32                                  # of a lamp is one step of a colour: the game halves the lamps (PIPE3D.c)
+GREY = 0.5                                      # of the objects, while the light is on show
+
+
+def _realm(scene):
+    return scene.rewr_realm.lower()
+
+
+def _lamp_look(numbers):
+    """(direction, colour) of a lamp of the file, as the box shows it. One without a direction is shown from above."""
+    way = Vector(numbers[:3])
+    return way.normalized() if way.length else Vector((0, 0, 1)), Vector(min(c / FULL, 1) for c in numbers[3:])
+
+
+def _lamp_numbers(lamp):
+    """What the file gets for a lamp of the box."""
+    was = list(lamp.was)
+    way, colour = _lamp_look(was)
+    turned, painted = (lamp.way - way).length > 1e-5, (Vector(lamp.colour) - colour).length > 1e-5
+    if turned or painted and not any(was[:3]):
+        was[:3] = (round(x * FULL) for x in lamp.way.normalized())
+    return was[:3] + [round(c * FULL) for c in lamp.colour] if painted else was
+
+
+def _add_light(scene, name, lamps):
+    light = scene.rewr_lights.add()
+    light.name = name
+    for numbers in lamps:
+        lamp = light.lamps.add()
+        lamp.was = numbers
+        lamp.way, lamp.colour = _lamp_look(numbers)
+
+
+def _knows_lights(scene):
+    """Whether the open unit's file told about them: older tools do not."""
+    return bool(scene.rewr_open_unit) and "groups" in (_room_file(scene) or {})
+
+
+def _light(scene, name):
+    """The lamps of a light as the file has them, or None."""
+    light = scene.rewr_lights.get(name)
+    return light and [_lamp_numbers(lamp) for lamp in light.lamps]
+
+
+def _groups(scene, realm):
+    out = []
+    while "%s %d" % (realm, len(out)) in scene.rewr_lights:
+        out.append(_light(scene, "%s %d" % (realm, len(out))))
+    return out
+
+
+def _placed(scene):
+    """The objects of the open unit."""
+    col = bpy.data.collections.get(_col_name(scene.rewr_open_unit, "objects"))
+    return [o for o in col.all_objects if o.get("rewr_type")] if col else []
+
+
+def _show_lights(scene, room):
+    scene.rewr_lights.clear()
+    for realm, groups in room.get("groups", {}).items():
+        for name, lamps in [(RAZIEL, room["raziel"][realm]), *enumerate(groups)]:
+            if lamps:
+                _add_light(scene, "%s %s" % (realm, name), lamps)
+    for o in _placed(scene):
+        o.rewr_groups = room.get("objects", {}).get(str(o["rewr_uid"]), (0, 0))
+    scene.rewr_light_of = "RAZIEL"
+
+
+def _lights(scene, room):
+    """The lights as the box has them. A file of older tools has none."""
+    if "groups" not in room:
+        return {}
+    realms = room["groups"]
+    mine = {str(uid): list(o.rewr_groups) for uid, o in _originals(_placed(scene)).items()}
+    return {"raziel": {realm: _light(scene, "%s %s" % (realm, RAZIEL)) for realm in realms},
+            "groups": {realm: _groups(scene, realm) for realm in realms}, "objects": {**room["objects"], **mine}}
+
+
+def _taken(scene):
+    """A function: (realm, the groups of an object or None for Raziel) -> (the lamps that the game takes, the number of
+    their group). The lamps are None when it takes its own light and the disc's program did not tell which one that is."""
+    room = _room_file(scene)
+    lights, light_of = SimpleNamespace(**_lights(scene, room)), _room_settings().light_of
+
+    def taken(realm, numbers=None):
+        lamps, n = light_of(lights, realm, numbers)
+        return lamps or room["game_light"], n
+    return taken
+
+
+def _light_items(self, context):
+    """The menu "Light of": what the realm on show has."""
+    realm, col = _realm(self), 0 if self.rewr_realm == "MATERIAL" else 1
+    used = [o.rewr_groups[col] for o in _placed(self) if _kind(o["rewr_type"]) != "marker"]
+    _MENUS["light"] = [("RAZIEL", "Raziel", "", 0)]
+    for n in range(len(_groups(self, realm))):
+        many = used.count(n)
+        _MENUS["light"].append((str(n), "Group %d (%d object%s)" % (n, many, "s" * (many != 1)), "", n + 1))
+    return _MENUS["light"]
+
+
+def _light_on_show(scene):
+    """The name of the light that the box shows."""
+    of = scene.rewr_light_of
+    return "%s %s" % (_realm(scene), RAZIEL if of in ("RAZIEL", "") else of)
+
+
+def _light_changed(self=None, context=None):
+    _light_objects(bpy.context.scene)
+    _on_edit()
+
+
+def _light_hints(scene):
+    """Where the lights of the realm on show come from, when it has none of its own."""
+    realm, out = _realm(scene), []
+    if scene.rewr_light_of == "RAZIEL" and "%s %s" % (realm, RAZIEL) not in scene.rewr_lights:
+        _, n = _taken(scene)(realm)
+        out.append("Raziel has no light of his own here. He has " +
+                   ("that of group %d" % n if _has_group(scene, realm, n) else "the game's own light"))
+    if realm == "spectral" and not _groups(scene, realm):
+        out.append("The objects have their groups of the material realm here")
+    return out
+
+
+def _has_group(scene, realm, n):
+    """Whether the game finds a group with this number. Without spectral ones it looks at the material ones."""
+    return n < len(_groups(scene, realm) or _groups(scene, "material"))
+
+
+def _object_hints(scene, o):
+    return ["%s: there is no group %d, so it has the game's own light" % (realm.capitalize(), n)
+            for realm, n in zip(("material", "spectral"), o.rewr_groups)
+            if not _has_group(scene, realm, n) and (realm == "material" or _groups(scene, realm))]
+
+
+def _height(lamp):
+    return math.asin(max(-1.0, min(1.0, lamp.way.normalized().z)))
+
+
+def _set_height(lamp, angle):
+    """Another height, on the same side. Straight up has no side, so it stops just before it."""
+    side = Vector((lamp.way.x, lamp.way.y, 0.0))
+    side = side.normalized() if side.length > 1e-6 else Vector((0.0, -1.0, 0.0))
+    angle = max(-1.5706, min(1.5706, angle))
+    lamp.way = side * math.cos(angle) + Vector((0.0, 0.0, math.sin(angle)))
+
+
+# --- the light on the objects
+
+def _ground(context, place):
+    """The light that the ground below gives to who stands on it (LIGHT_CalcLightValue). 128 leaves a texel as it is."""
+    hit = _floor(context, place)
+    if hit is None or place.z - hit[0] > GROUND_BELOW * SCALE:
+        return AMBIENT
+    _, o, polygon, at = hit
+    me = o.data
+    colours = me.color_attributes.active_color
+    if colours is None:
+        return AMBIENT
+    loops = me.polygons[polygon].loop_indices
+    corners = [me.loops[i].vertex_index for i in loops]
+    parts = poly_3d_calc([me.vertices[v].co for v in corners], at)
+    rgb = [sum(part * colours.data[i].color_srgb[k] for part, i in zip(parts, loops if colours.domain == "CORNER" else corners)) * 255
+           for k in range(3)]
+    grey = (rgb[0] * 1224 + rgb[1] * 2404 + rgb[2] * 467) / 4096
+    return min(grey, 68 + (grey - 68) / 2)
+
+
+def _light_look(name, image=None):
+    """The game's sum as a material: the grey of the ground, plus each lamp by how far the surface looks to it. The numbers
+    are properties of the object, so one material is enough. 1 is a texel as it is, on the screen."""
+    m = bpy.data.materials.get(name)
+    if m is not None:
+        return m
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nodes, link = m.node_tree.nodes, m.node_tree.links.new
+    nodes.clear()
+
+    def new(kind, *inputs, **settings):
+        node = nodes.new("ShaderNode" + kind)
+        for key, value in settings.items():
+            setattr(node, key, value)
+        for socket, value in zip(node.inputs, inputs):
+            if hasattr(value, "links"):
+                link(value, socket)
+            elif value is not None:
+                socket.default_value = value
+        return node
+
+    def number(key):
+        return new("Attribute", attribute_type="OBJECT", attribute_name=key)
+
+    normal = new("NewGeometry").outputs["Normal"]
+    total = number("rewr_ground").outputs["Vector"]
+    for i in range(3):
+        way = new("VectorMath", normal, number("rewr_way%d" % i).outputs["Vector"], operation="DOT_PRODUCT").outputs["Value"]
+        part = new("VectorMath", number("rewr_colour%d" % i).outputs["Vector"], operation="SCALE")
+        link(new("Math", way, 0.0, operation="MAXIMUM").outputs[0], part.inputs["Scale"])
+        total = new("VectorMath", total, part.outputs[0], operation="ADD").outputs[0]
+    total = new("VectorMath", total, (255 / 128,) * 3, operation="MINIMUM").outputs[0]
+    texel = new("TexImage", image=image, interpolation="Closest") if image else None
+    lit = new("VectorMath", new("Gamma", total, 2.2).outputs[0], texel.outputs[0] if texel else (GREY ** 2.2,) * 3, operation="MULTIPLY")
+    surface = new("Emission", lit.outputs[0]).outputs[0]
+    if texel:
+        surface = new("MixShader", texel.outputs["Alpha"], new("BsdfTransparent").outputs[0], surface).outputs[0]
+        m.use_backface_culling = True
+    link(surface, new("OutputMaterial").inputs["Surface"])
+    return m
+
+
+def _light_object(context, o, place, lamps, stands):
+    """Give an object the numbers for _light_look. Only what differs: each write makes Blender look at the scene again."""
+    new = {}
+    if context.mode == "OBJECT" or "rewr_ground" not in o:      # in Edit Mode no ray finds the ground
+        new["rewr_ground"] = ((_ground(context, place) if stands else AMBIENT) / 128,) * 3
+    for i, (x, y, z, *colour) in enumerate(lamps or [[0] * 6] * 3):
+        new["rewr_way%d" % i] = x / FULL, y / FULL, z / FULL
+        new["rewr_colour%d" % i] = tuple(c / LAMP_STEP / 128 for c in colour)
+    for key, value in new.items():
+        if key not in o or any(abs(a - b) > 1e-6 for a, b in zip(o[key], value)):
+            o[key] = value
+            o.update_tag()              # a property alone does not make Blender draw the object again
+
+
+def _light_objects(scene):
+    """Show Light: each object in the light that it has in the realm on show, and Raziel at the 3D cursor. Off: as before."""
+    context, on = bpy.context, scene.rewr_show_light and _knows_lights(scene)
+    realm, taken = _realm(scene), _taken(scene) if on else None
+    for o in _placed(scene):
+        kind, slot = _kind(o["rewr_type"]), o.material_slots[0]
+        lit = on and kind != "marker"
+        if (slot.link == "OBJECT") != lit:
+            slot.link = "OBJECT" if lit else "DATA"
+            if lit:
+                slot.material = _light_look("rewr light")
+        if lit:
+            numbers = None if kind == "start" else tuple(o.rewr_groups)
+            _light_object(context, o, o.matrix_world.translation, taken(realm, numbers)[0], kind in STANDS)
+    name = _col_name(scene.rewr_open_unit, "light")
+    if not on:
+        _remove_collection(name)
+        return
+    figure = _figure(scene, name)
+    if figure.location != scene.cursor.location:
+        figure.location = scene.cursor.location
+    _light_object(context, figure, scene.cursor.location, taken(realm)[0], True)
+
+
+def _figure(scene, name):
+    """Raziel, in a collection of his own: Save looks only at the unit's."""
+    col = bpy.data.collections.get(name)
+    if col is None:
+        col = _collection(scene, name, bpy.data.collections["Rewraithed: " + scene.rewr_open_unit])
+        col["rewraithed"] = True
+    if not col.objects:
+        o = bpy.data.objects.new("Raziel in this light", _figure_mesh())
+        o.hide_select = True
+        col.objects.link(o)
+    return col.objects[0]
+
+
+def _figure_mesh():
+    """Raziel with his textures, from the player's disc. If they cannot be read he is the library's grey one."""
+    try:
+        me = bpy.data.meshes.get("rewr raziel") or _raziel_mesh()
+    except Exception as ex:                 # the disc, or the viewer's library
+        print("rewraithed: no textures for Raziel: %s" % ex)
+        me = _type_mesh(RAZIEL).copy()
+        me.materials.clear()
+        me.materials.append(_light_look("rewr light"))
+    return me
+
+
+def _raziel_mesh():
+    archives, characters, picture, sources = map(_library, ("archives", "characters", "picture", "sources"))
+    build = sources.Build("disc", archive=archives.open_disc(_disc_path()))
+    try:
+        model = characters.load(build, characters.Character(RAZIEL, (), 0, 0, 0, ""))
+    finally:
+        build.close()
+    directions = characters.directions(sources.disc.CdImage(_disc_path()).program())
+    height, width = model.image.shape[:2]
+    png = picture.png(model.image)
+    image = bpy.data.images.new("rewr raziel", width, height, alpha=True)
+    image.pack(data=png, data_len=len(png))
+    image.source = "FILE"
+    me = bpy.data.meshes.new("rewr raziel")
+    me.from_pydata((model.rest()[0] * SCALE).tolist(), [], model.faces.tolist())
+    me.uv_layers.new(name="UVMap").data.foreach_set("uv", model.uv.ravel())
+    me.materials.append(_light_look("rewr light raziel", image))
+    me.shade_smooth()
+    if directions is not None:
+        me.normals_split_custom_set_from_vertices(directions[model.normals].tolist())
+    return me
 
 
 # --- the object library ---------------------------------------------------------
@@ -922,10 +1353,8 @@ def _read_intros_obj(path):
     return out
 
 
-def _write_intros_obj(path, objects):
-    """The objects as levelpatch.py reads intros: "intro_<UniqueID>_<type>" for the
-    unit's own (a copy of one gets a ".001": a new intro copied from it, which
-    keeps the original's settings), "intro_new_<type>" for one from the library."""
+def _originals(objects):
+    """{UniqueID: its object}. Of several copies it is the one that is nearest to its old place."""
     keep = {}
     for o in objects:
         uid = int(o.get("rewr_uid", 0))
@@ -934,12 +1363,20 @@ def _write_intros_obj(path, objects):
             d = (o.matrix_world.translation - orig).length
             if uid not in keep or d < keep[uid][0]:
                 keep[uid] = (d, o)
+    return {uid: o for uid, (_, o) in keep.items()}
+
+
+def _write_intros_obj(path, objects):
+    """The objects as levelpatch.py reads intros: "intro_<UniqueID>_<type>" for the
+    unit's own (a copy of one gets a ".001": a new intro copied from it, which
+    keeps the original's settings), "intro_new_<type>" for one from the library."""
+    originals = _originals(objects)
     dups = {}
     lines = ["# intros written by the rewraithed Blender add-on"]
     for o in objects:
         typ = o["rewr_type"]
         uid = int(o.get("rewr_uid", 0))
-        if uid and keep[uid][1] is o:
+        if uid and originals[uid] is o:
             name = "intro_%d_%s" % (uid, typ)
         elif uid:
             dups[uid] = dups.get(uid, 0) + 1
@@ -954,9 +1391,9 @@ def _write_intros_obj(path, objects):
         f.write("\n".join(lines) + "\n")
 
 
-def _drop_to_floor(context, o):
-    """Put the object on the visible terrain under it; False if there is none."""
-    origin = o.matrix_world.translation + Vector((0, 0, 0.5))
+def _floor(context, place):
+    """(height, terrain object, polygon, point in it) of the visible terrain under a place, or None."""
+    origin = place + Vector((0, 0, 0.5))
     best = None
     for t in context.view_layer.objects:
         if not t.get("rewr_terrain") or t.type != "MESH" or not t.visible_get():
@@ -964,14 +1401,20 @@ def _drop_to_floor(context, o):
         inv = t.matrix_world.inverted()
         lo = inv @ origin
         ld = (inv.to_3x3() @ Vector((0, 0, -1))).normalized()
-        hit, loc, _, _ = t.ray_cast(lo, ld, distance=500.0)
+        hit, loc, _, polygon = t.ray_cast(lo, ld, distance=500.0)
         if hit:
             z = (t.matrix_world @ loc).z
-            if best is None or z > best:
-                best = z
-    if best is None:
+            if best is None or z > best[0]:
+                best = z, t, polygon, loc
+    return best
+
+
+def _drop_to_floor(context, o):
+    """Put the object on the visible terrain under it; False if there is none."""
+    floor = _floor(context, o.matrix_world.translation)
+    if floor is None:
         return False
-    o.location.z = best
+    o.location.z = floor[0]
     return True
 
 
@@ -1111,6 +1554,7 @@ def _state_hash(scene):
                 buf = array.array("f", [0.0]) * (len(uv.data) * 2)
                 uv.data.foreach_get("uv", buf)
                 h.update(buf.tobytes())
+    h.update(json.dumps(_room(scene)).encode())
     return h.hexdigest()
 
 
@@ -1129,6 +1573,7 @@ def _recheck_changes():
         _CHANGED.update(unit=None, changed=False)
         return None
     try:
+        _light_objects(scene)           # something moved: another ground, or the 3D cursor
         changed = _state_hash(scene) != scene.get("rewr_fp_open")
     except (ReferenceError, RuntimeError):
         return None
@@ -1195,6 +1640,7 @@ def open_unit(context, unit, version=None):
     scene["rewr_unit_types"] = ",".join(sorted({typ for _, typ, _, _ in intros}))
     scene["rewr_fp_material"] = _fingerprint(cols["material"].objects)
     scene["rewr_fp_spectral"] = _fingerprint(cols["spectral"].objects)
+    _show_room(scene, os.path.join(out_dir, unit + "_room.json"))
     _set_realm(scene, scene.rewr_realm)
     _apply_snap(context)
     _show_textured(context, list(cols["material"].objects))
@@ -1223,6 +1669,10 @@ class _ToolOperator:
             return False
         return True
 
+    def _tell_uncut(self, unit):
+        if _has_uncut_version(unit):
+            self.report({"WARNING"}, "With -uncut the game plays its own version of %s, not your edit" % unit)
+
 
 class REWR_OT_open_unit(_ToolOperator, bpy.types.Operator):
     """Load a unit into Blender: its edited version from the mods folder if there is one,
@@ -1240,8 +1690,12 @@ class REWR_OT_open_unit(_ToolOperator, bpy.types.Operator):
             return {"CANCELLED"}
         _log("Opening %s" % unit, clear=True)
         ok, msg = open_unit(context, unit)
-        self.report({"INFO"} if ok else {"ERROR"}, msg)
-        return {"FINISHED"} if ok else {"CANCELLED"}
+        if not ok:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        self.report({"INFO"}, msg)
+        self._tell_uncut(unit)
+        return {"FINISHED"}
 
 
 def _version_of_file(path):
@@ -1297,16 +1751,19 @@ class REWR_OT_open_file(_ToolOperator, bpy.types.Operator):
         s.rewr_unit = unit
         _log("Opening %s (%s)" % (self.filepath, _ver_label(version)), clear=True)
         ok, msg = open_unit(context, unit, version)
-        if ok:
-            # the game (and so the editor) takes a mods folder's copy before a prototype's map
-            used = os.path.join(_mods_dir(), *_level_path(unit).split("\\"))
-            if os.path.isfile(used) and os.path.normcase(os.path.abspath(used)) != \
-                    os.path.normcase(os.path.abspath(self.filepath)):
-                self.report({"WARNING"}, "%s; it has an edited copy in %s, which is what opened "
-                                         "(Back to the original removes it)" % (msg, used))
-                return {"FINISHED"}
-        self.report({"INFO"} if ok else {"ERROR"}, msg)
-        return {"FINISHED"} if ok else {"CANCELLED"}
+        if not ok:
+            self.report({"ERROR"}, msg)
+            return {"CANCELLED"}
+        # the game (and so the editor) takes a mods folder's copy before a prototype's map
+        used = os.path.join(_mods_dir(), *_level_path(unit).split("\\"))
+        if os.path.isfile(used) and os.path.normcase(os.path.abspath(used)) != \
+                os.path.normcase(os.path.abspath(self.filepath)):
+            self.report({"WARNING"}, "%s; it has an edited copy in %s, which is what opened "
+                                     "(Back to the original removes it)" % (msg, used))
+        else:
+            self.report({"INFO"}, msg)
+        self._tell_uncut(unit)
+        return {"FINISHED"}
 
 
 # --- textures: the palette and the brush ----------------------------------------------
@@ -2463,6 +2920,12 @@ def _save_unit(op, context, mods, layers, reload, target=""):
     args = ["--disc", _disc_path(), unit, "--from-mods", "--install", mods, *layers,
             "--material-obj", mat_obj, "--map", os.path.join(work, unit + "_material.obj.map.json"),
             "--intros-obj", intros_obj]
+    room = _room(scene)
+    if room is not None:
+        room_json = os.path.join(edit_dir, unit + "_room.json")
+        with open(room_json, "w") as f:
+            json.dump(room, f)
+        args += ["--room", room_json]
     if templates:
         args += ["--intro-templates", ",".join(templates)]
         if _ver() != MAIN:          # the library's units are the main game's
@@ -2518,6 +2981,7 @@ class REWR_OT_install(_ToolOperator, bpy.types.Operator):
                 unit, problems[0], LOG_NAME))
         else:
             self.report({"INFO"}, "Saved %s into the game%s" % (unit, "" if changed else " (geometry unchanged)"))
+        self._tell_uncut(unit)
         return {"FINISHED"}
 
 
@@ -2705,6 +3169,133 @@ class REWR_OT_check_budget(_ToolOperator, bpy.types.Operator):
         return {"FINISHED"}
 
 
+NO_LIGHT = "The game's own light was not found on the disc, so there is nothing to copy"
+
+
+class REWR_OT_own_light(bpy.types.Operator):
+    """Give Raziel a light of his own in this realm. It starts as a copy of the one that he has here now"""
+    bl_idname = "rewraithed.own_light"
+    bl_label = "Own Light"
+    bl_options = {"UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        s = context.scene
+        return _knows_lights(s) and "%s %s" % (_realm(s), RAZIEL) not in s.rewr_lights
+
+    def execute(self, context):
+        s = context.scene
+        lamps, _ = _taken(s)(_realm(s))
+        if lamps is None:
+            self.report({"ERROR"}, NO_LIGHT)
+            return {"CANCELLED"}
+        _add_light(s, "%s %s" % (_realm(s), RAZIEL), lamps)
+        return {"FINISHED"}
+
+
+class REWR_OT_add_light_group(bpy.types.Operator):
+    """Add a group with a copy of the light on show. Nothing looks different until an object gets its number"""
+    bl_idname = "rewraithed.add_light_group"
+    bl_label = "Add Group"
+    bl_options = {"UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return _knows_lights(context.scene)
+
+    def execute(self, context):
+        s, realm = context.scene, _realm(context.scene)
+        taken, of = _taken(s), s.rewr_light_of
+        first = _groups(s, "material") if realm == "spectral" and not _groups(s, realm) else ()
+        number = len(first or _groups(s, realm))
+        # the first group of a room lights each object with the number 0: it is the light that they have now
+        lamps = taken(realm, None if of == "RAZIEL" else (int(of),) * 2)[0] if number else _room_file(s)["game_light"]
+        if lamps is None:
+            self.report({"ERROR"}, NO_LIGHT)
+            return {"CANCELLED"}
+        if first:
+            # until now the objects had the material groups here: the first spectral one would change all of them
+            for n, old in enumerate(first):
+                _add_light(s, "spectral %d" % n, old)
+            for o in _placed(s):
+                o.rewr_groups[1] = o.rewr_groups[0]
+        _add_light(s, "%s %d" % (realm, number), lamps)
+        s.rewr_light_of = str(number)
+        return {"FINISHED"}
+
+
+class REWR_Neighbour(bpy.types.PropertyGroup):
+    tick: BoolProperty(name="Copy to this room")
+
+
+class REWR_OT_copy_light(_ToolOperator, bpy.types.Operator):
+    """Give the rooms behind the doorways the light that Raziel has here, in both realms"""
+    bl_idname = "rewraithed.copy_light"
+    bl_label = "Copy Raziel's Light"
+
+    rooms: CollectionProperty(type=REWR_Neighbour, options={"SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        return _knows_lights(context.scene)
+
+    def invoke(self, context, event):
+        if not self._ready():
+            return {"CANCELLED"}
+        self.rooms.clear()
+        for unit in _room_file(context.scene)["doorways"]:
+            self.rooms.add().name = unit
+        if not len(self.rooms):
+            self.report({"ERROR"}, "This room has no doorway to another one")
+            return {"CANCELLED"}
+        return context.window_manager.invoke_props_dialog(self, width=460, confirm_text="Copy")
+
+    @staticmethod
+    def _path(unit):
+        return os.path.join(_mods_dir(), *_level_path(unit).split("\\"))
+
+    def draw(self, context):
+        for room in self.rooms:
+            box = self.layout.box().column(align=True)
+            box.prop(room, "tick", text=room.name)
+            path = self._path(room.name)
+            box.label(text="%s %s" % ("Changes" if os.path.isfile(path) else "Writes", os.path.relpath(path, _game_dir())), icon="BLANK1")
+            if _has_uncut_version(room.name):
+                box.label(text="With -uncut the game plays its own version of it", icon="ERROR")
+        col = self.layout.column(align=True)
+        col.label(text="The files are written at once. Undo does not take them back.", icon="INFO")
+        col.label(text="Your other changes of those rooms stay.", icon="BLANK1")
+
+    def execute(self, context):
+        if not self._ready():
+            return {"CANCELLED"}
+        s = context.scene
+        units = [room.name for room in self.rooms if room.tick]
+        if not units:
+            self.report({"ERROR"}, "No room is ticked")
+            return {"CANCELLED"}
+        taken = _taken(s)
+        path = os.path.join(_unit_work(s.rewr_open_unit), "raziel_light.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"raziel": {realm: lamps for realm in ("material", "spectral") for lamps in [taken(realm)[0]] if lamps}}, f)
+        _log("Copying Raziel's light from %s to %s" % (s.rewr_open_unit, ", ".join(units)), clear=True)
+        failed = []
+        for unit in units:
+            code, out = _run("levelpatch", "--disc", _disc_path(), unit, "--from-mods", "--install", _mods_dir(), *_layers(), "--room", path)
+            if code:
+                failed.append(unit)
+            else:
+                self._tell_uncut(unit)
+        done = [unit for unit in units if unit not in failed]
+        if failed:
+            self.report({"ERROR"}, "Not copied to %s (see the %s text)%s" % (
+                ", ".join(failed), LOG_NAME, ". Copied to " + ", ".join(done) if done else ""))
+        else:
+            self.report({"INFO"}, "Raziel has this light in %s too" % ", ".join(done))
+        return {"FINISHED"} if done else {"CANCELLED"}
+
+
 class REWR_OT_launch(_ToolOperator, bpy.types.Operator):
     """Start the game in this unit"""
     bl_idname = "rewraithed.launch"
@@ -2836,7 +3427,26 @@ class REWR_PT_panel(bpy.types.Panel):
 
         if s.rewr_open_unit:
             box = lay.box()
-            box.label(text="2. Textures", icon="TEXTURE")
+            box.label(text="2. Music", icon="PLAY_SOUND")
+            if s.get("rewr_room"):
+                col = box.column()
+                col.use_property_split, col.use_property_decorate = True, False
+                col.prop(s, "rewr_theme")
+                col.prop(s, "rewr_mood")
+                col.prop(s, "rewr_pieces", expand=True)
+                _draw_hints(box, context, _music_hints(s))
+            else:
+                box.label(text="Open the unit again to see its music", icon="INFO")
+
+            box = lay.box()
+            box.label(text="3. Lights", icon="LIGHT")
+            if _knows_lights(s):
+                self._lights(context, box)
+            else:
+                box.label(text="Open the unit again to see its lights", icon="INFO")
+
+            box = lay.box()
+            box.label(text="4. Textures", icon="TEXTURE")
             box.row().prop(s, "rewr_tex_source", expand=True)
             if s.rewr_tex_source == "UNIT":
                 box.template_list("REWR_UL_textures", "", s, "rewr_textures", s, "rewr_texture_index", rows=5)
@@ -2869,7 +3479,7 @@ class REWR_PT_panel(bpy.types.Panel):
             col.label(text="R: turn 90°", icon="BLANK1")
 
             box = lay.box()
-            box.label(text="3. Objects", icon="GHOST_ENABLED")
+            box.label(text="5. Objects", icon="GHOST_ENABLED")
             box.prop(s, "rewr_lib_kind", text="")
             box.template_list("REWR_UL_library", "", s, "rewr_library", s, "rewr_library_index", rows=8)
             if 0 <= s.rewr_library_index < len(s.rewr_library):
@@ -2891,7 +3501,7 @@ class REWR_PT_panel(bpy.types.Panel):
             row.operator("rewraithed.refresh_library", text="", icon="FILE_REFRESH")
 
             box = lay.box()
-            box.label(text="4. Shapes", icon="MESH_CUBE")
+            box.label(text="6. Shapes", icon="MESH_CUBE")
             box.template_icon_view(s, "rewr_shape", show_labels=True, scale=5.0, scale_popup=4.0)
             row = box.row()
             row.alignment = "CENTER"
@@ -2910,7 +3520,7 @@ class REWR_PT_panel(bpy.types.Panel):
             col.label(text="R: turn 90°", icon="BLANK1")
 
             box = lay.box()
-            box.label(text="5. Into the game", icon="PLAY")
+            box.label(text="7. Into the game", icon="PLAY")
             box.operator("rewraithed.check_budget", icon="MEMORY")
             col = box.column(align=True)
             col.operator("rewraithed.launch", icon_value=_play_icon())
@@ -2924,6 +3534,55 @@ class REWR_PT_panel(bpy.types.Panel):
             row.alert = True                      # red: it throws your version away
             row.operator("rewraithed.revert", icon="LOOP_BACK")
         lay.operator("rewraithed.show_log", icon="TEXT")
+
+    def _lights(self, context, box):
+        s = context.scene
+        box.prop(s, "rewr_light_of")
+        light = s.rewr_lights.get(_light_on_show(s))
+        if light:
+            row = box.row()
+            for lamp in light.lamps:
+                col = row.column(align=True)
+                col.prop(lamp, "way", text="")
+                col.prop(lamp, "height", text="")
+                col.prop(lamp, "colour", text="")
+        _draw_hints(box, context, _light_hints(s))
+        if not light:
+            box.operator("rewraithed.own_light", icon="ADD")
+        row = box.row(align=True)
+        row.operator("rewraithed.add_light_group", icon="ADD")
+        row.prop(s, "rewr_show_light", toggle=True, icon="SHADING_RENDERED")
+        box.operator("rewraithed.copy_light", text="Copy Raziel's Light...", icon="COPYDOWN")
+
+        o = context.object
+        placed = _placed(s)
+        if o is None or not o.select_get() or o not in placed or _kind(o["rewr_type"]) in ("marker", "start"):
+            return
+        col = box.column(align=True)
+        col.label(text="Group of the selected %s" % o["rewr_type"], icon="OBJECT_DATA")
+        if o not in _originals(placed).values():
+            _draw_hints(col, context, ["Save first: a new object gets its number then"])
+            return
+        row = col.row(align=True)
+        row.prop(o, "rewr_groups", index=0, text="Material")
+        sub = row.row(align=True)
+        sub.enabled = bool(_groups(s, "spectral"))
+        sub.prop(o, "rewr_groups", index=1, text="Spectral")
+        _draw_hints(col, context, _object_hints(s, o))
+
+
+class REWR_Lamp(bpy.types.PropertyGroup):
+    was: IntVectorProperty(size=6)          # the numbers of the file, or of the light that it is a copy of
+    way: FloatVectorProperty(name="Direction", size=3, subtype="DIRECTION", default=(0.0, 0.0, 1.0), update=_light_changed,
+                             description="Where the lamp stands, seen from above: right is +X, up is +Y")
+    height: FloatProperty(name="Height", subtype="ANGLE", min=-math.pi / 2, max=math.pi / 2, get=_height, set=_set_height,
+                          description="How high the lamp stands. Below 0 it shines from below")
+    colour: FloatVectorProperty(name="Colour", size=3, subtype="COLOR_GAMMA", min=0.0, max=1.0, update=_light_changed,
+                                description="Black: the lamp is off")
+
+
+class REWR_Light(bpy.types.PropertyGroup):
+    lamps: CollectionProperty(type=REWR_Lamp)
 
 
 class REWR_UnitItem(bpy.types.PropertyGroup):
@@ -2965,7 +3624,7 @@ CLASSES = (RewraithedPreferences, REWR_UnitItem, REWR_LibraryItem, REWR_UL_libra
            REWR_OT_texture_brush, REWR_OT_refresh_textures, REWR_OT_shape_tool, REWR_OT_open_unit,
            REWR_OT_open_file, REWR_OT_pick_type, REWR_OT_add_object,
            REWR_OT_drop_to_floor, REWR_OT_refresh_library, REWR_OT_install, REWR_OT_save_as, REWR_OT_new_unit,
-           REWR_OT_check_budget,
+           REWR_OT_check_budget, REWR_Lamp, REWR_Light, REWR_Neighbour, REWR_OT_own_light, REWR_OT_add_light_group, REWR_OT_copy_light,
            REWR_OT_launch, REWR_OT_revert, REWR_OT_show_log, REWR_PT_panel)
 
 SCENE_PROPS = ("rewr_version", "rewr_unit", "rewr_units", "rewr_open_unit", "rewr_realm", "rewr_library", "rewr_library_index",
@@ -2973,7 +3632,8 @@ SCENE_PROPS = ("rewr_version", "rewr_unit", "rewr_units", "rewr_open_unit", "rew
                "rewr_play_skipcutscene", "rewr_play_vramlog", "rewr_textures", "rewr_texture_index",
                "rewr_brush_angle", "rewr_tex_source", "rewr_tex_area", "rewr_game_textures",
                "rewr_game_texture_index", "rewr_shape", "rewr_shape_size", "rewr_shape_steps",
-               "rewr_shape_angle", "rewr_shape_skip_base")
+               "rewr_shape_angle", "rewr_shape_skip_base", "rewr_theme", "rewr_mood", "rewr_pieces",
+               "rewr_lights", "rewr_light_of", "rewr_show_light")
 
 
 def register():
@@ -2988,6 +3648,17 @@ def register():
                                   description="Which game's units to open: the port's own, a prototype's "
                                               "(extract them with the launcher's Load Earlier Areas) or the "
                                               "Lost Levels (the launcher's Load Lost Levels)")
+    changed = lambda self, context: _on_edit()          # noqa: E731
+    S.rewr_theme = EnumProperty(name="Theme", items=_theme_items, update=changed, description="The music of this room")
+    S.rewr_mood = EnumProperty(name="Mood", items=_mood_items, update=changed, description="The mood that the music starts in")
+    S.rewr_pieces = EnumProperty(name="Pieces", items=_piece_items, update=changed, options={"ENUM_FLAG"},
+                                 description="Special pieces of the theme")
+    S.rewr_lights = CollectionProperty(type=REWR_Light)
+    S.rewr_light_of = EnumProperty(name="Light of", items=_light_items, description="Raziel, or the objects with this group")
+    S.rewr_show_light = BoolProperty(name="Show Light", update=_light_changed,
+                                     description="Show the objects in grey and Raziel at the 3D cursor, in the light of this realm")
+    bpy.types.Object.rewr_groups = IntVectorProperty(name="Group", size=2, min=0, max=255, update=_light_changed,
+                                                     description="The light of this object: the number of its group")
     S.rewr_library = CollectionProperty(type=REWR_LibraryItem)
     S.rewr_library_index = IntProperty(name="Object type")
     S.rewr_textures = CollectionProperty(type=REWR_TextureItem)
@@ -3102,6 +3773,7 @@ def unregister():
     for p in SCENE_PROPS:
         if hasattr(S, p):
             delattr(S, p)
+    del bpy.types.Object.rewr_groups
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
 

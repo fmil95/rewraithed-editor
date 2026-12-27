@@ -7,6 +7,9 @@ join the rooms behind the doorways. "Maps" has every room, by area.
 "Characters" has Raziel, the monsters and the others, each as a model with its
 animations. "Viewer Layout" shows the same in a workspace of its own.
 
+"Music and Light" tells a room's music and its lamps, and shows the room at any
+time of the day. Nothing is changed there: a button opens the level editor.
+
 The bar above the 3D view has four modes. Level is one build of the room, and
 Page Up and Page Down go to the next. Compare is two builds: one at a time, both
 in one picture, or side by side with one camera. Map is an area or all rooms,
@@ -27,7 +30,7 @@ window follows from them too (_layout), also after an undo.
 bl_info = {
     "name": "Rewraithed level viewer",
     "author": "rewraithed",
-    "version": (0, 5, 0),
+    "version": (0, 6, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar > Viewer",
     "description": "Look at Soul Reaver's rooms and characters, in every build that you have",
@@ -80,6 +83,7 @@ PICKED = (1.0, 0.6, 0.1)    # the colour of the selected element
 # this list is its number in the menu, which a saved file has: a new build goes to the end
 LABELS = {"retail": ("Retail", "Retail"), "mods": ("Your Mods", "Mods"), "lost": ("Lost Levels", "Lost Levels"),
           "remaster": ("Remaster", "Remaster"), "uncut": ("Uncut", "Uncut")}
+EDITOR_VERSIONS = {"retail": "MAIN", "mods": "MAIN", "lost": "LOST"}     # build -> what the level editor calls it
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 VIEWS = {"TOGGLE": "One at a time", "OVERLAY": "Overlay", "SIDE": "Side by side"}
 # faces of an overlay -> colour
@@ -110,6 +114,7 @@ FRONT = (Matrix.Rotation(-0.42, 4, "Z") @ Matrix.Rotation(math.tau / 4 - 0.18, 4
 FIRST_ROOMS = 12            # of a character, before "more"
 TILE = 2048                 # a picture is drawn in parts of this size: a graphics card has a limit
 WORKSPACE = "Viewer"        # the name of the workspace that this add-on makes. MARK tells that it is ours
+SKY = "Rewraithed background"       # the world that shows the game's background colour. MARK again
 TEXT = "Rewraithed script"  # the name of the text below its 3D view. MARK again
 # Its left and its right column are these tabs of Blender's Properties editor: every scene has them. All of Blender's
 # own panels there have a poll(), and _hide_panels needs that
@@ -195,6 +200,7 @@ _FINDING = {}       # the same -> the work that is not done yet, and what it has
 _MODELS = {}        # (game folder, build, name, number) -> characters.Model
 _CLIPS = {}         # (game folder, build, name) -> its animations: [animation.Clip]
 _MOVES = {}         # (game folder, build, name, number of the animation) -> animation.Moves
+_SKIES = {}         # 3D view -> whether it showed the scene's world before the time of day
 _IN_ROOM = {}       # 3D view -> its camera from before a character
 
 
@@ -329,11 +335,12 @@ def _surface(new, link, emission, alpha):
 
 
 def _game_material(name, picture):
-    """Texel times vertex colour, unlit, sharp, one-sided: the look of the level editor's rooms."""
+    """Texel times vertex colour, unlit, sharp, one-sided: the look of the level editor's rooms. The game doubles the
+    numbers of the screen, and Blender multiplies linear colours."""
     m, new, link = _nodes(name)
     colour, emission, twice = new("ShaderNodeVertexColor"), new("ShaderNodeEmission"), new("ShaderNodeVectorMath")
     colour.layer_name = "Col"
-    twice.operation, twice.inputs[3].default_value = "SCALE", 2.0
+    twice.operation, twice.inputs[3].default_value = "SCALE", 2 ** 2.2
     link(twice.outputs[0], emission.inputs[0])
     if picture is None:
         link(colour.outputs[0], twice.inputs[0])
@@ -555,14 +562,26 @@ def _room_mesh(name, room, realm):
     textured = room.atlas is not None
     material = _game_material(name, _picture(name, room.atlas.image) if textured else None)
     return _mesh(name, room.positions[realm] * SCALE, room.faces[room.drawn], material, room.uv() if textured else None,
-                 room.colours[realm])
+                 _light(room, realm))
+
+
+def _light(room, realm):
+    """The colours of its vertices: those of the file, or of the time of day that is set."""
+    view = bpy.context.scene.rewr_viewer
+    return _library("daylight").colours(room, realm, _minute(view)) if view.clock else room.colours[realm]
+
+
+def _set_colours(me, room, realm):
+    """The same mesh in another realm or at another time of day: its colours."""
+    if len(room.vertex) != len(me.vertices):
+        raise ViewError("%s has changed since it was opened: open it again" % room.unit)
+    me.color_attributes["Col"].data.foreach_set("color_srgb", _rgba(_light(room, realm)).ravel())
+    me.update()
 
 
 def _set_room_mesh(me, room, realm):
     """The same mesh in a realm: other places and colours."""
-    if len(room.positions[realm]) != len(me.vertices):
-        raise ViewError("%s has changed since it was opened: open it again" % room.unit)
-    me.color_attributes["Col"].data.foreach_set("color_srgb", _rgba(room.colours[realm]).ravel())
+    _set_colours(me, room, realm)
     me.vertices.foreach_set("co", np.asarray(room.positions[realm] * SCALE, "f").ravel())
     me.update()
 
@@ -620,6 +639,50 @@ def _set_realm(realm):
             raise ViewError("%s has changed since it was opened: open it again" % room.unit)
         me.vertices.foreach_set("co", np.asarray(points, "f").ravel())
         me.update()
+
+
+def _minute(view):
+    """The time of day that is set, in minutes."""
+    return round(view.hour * 60)
+
+
+def _set_time_of_day(view):
+    """The rooms on show at the time of day that is set. Only their colours change."""
+    daylight, realm = _library("daylight"), view.realm.lower()
+    for o in _objects("room"):
+        room = _room(*_about(o))
+        if daylight.changes(room, realm):
+            _set_colours(o.data, room, realm)
+
+
+def _sky(view):
+    """With the time of day on, the 3D views show the background of the room. The scene has a world of ours for that, and
+    gets its own back after it."""
+    scene, ours = bpy.context.scene, next((w for w in bpy.data.worlds if w.get(MARK)), None)
+    room = _known(*_subject(view)) if view.clock and view.mode in ("LEVEL", "COMPARE") else None
+    if room:
+        if ours is None:
+            ours = bpy.data.worlds.new(SKY)
+            ours[MARK] = "sky"
+            if ours.node_tree is None:
+                ours.use_nodes = True
+        if scene.world != ours:
+            ours["rewr_was"] = scene.world          # not its name: a world that nothing uses is lost in a saved file
+            scene.world = ours
+        colour = _library("daylight").background(room, view.realm.lower(), _minute(view))
+        node = next(n for n in ours.node_tree.nodes if n.type == "BACKGROUND")
+        node.inputs[0].default_value = _linear([c / 255 for c in colour])
+    elif ours:
+        if scene.world == ours:
+            scene.world = ours.get("rewr_was")
+        bpy.data.worlds.remove(ours)
+    for space in _spaces():
+        at = space.as_pointer()
+        if room and at not in _SKIES:
+            _SKIES[at] = space.shading.use_scene_world
+            space.shading.use_scene_world = True
+        elif not room and at in _SKIES:
+            space.shading.use_scene_world = _SKIES.pop(at)
 
 
 def _in_realm(view, kind):
@@ -783,6 +846,7 @@ def _show(context, **change):
     _set_kinds(view)            # a collection that is new
     _keep_selection(view, before)
     _end_clip(context.scene)
+    _sky(view)
     context.view_layer.update()
     _layout()
     return problems
@@ -799,6 +863,7 @@ def _show_map(context, view, state):
     _write_text(view)
     _set_areas(view)
     _end_clip(context.scene)
+    _sky(view)
     _start_map(look)
     _layout()
 
@@ -832,6 +897,7 @@ def _show_character(context, view, state):
     _set_areas(view)
     _fill_clips(view, moves)
     _start_clip(context.scene)
+    _sky(view)
     context.view_layer.update()
     _layout()
     return [p for m in models for p in m.problems]
@@ -2445,6 +2511,7 @@ def _after_undo(*_):
     if _LAST and not view.kept:                 # it is a step from before the animation that plays
         _stop()
     _forget_bones()                             # they are those of another frame. The mesh came back with it
+    _sky(view)
     _layout()
 
 
@@ -2454,6 +2521,7 @@ def _after_load(*_):
     _RUNNING.clear()
     _SCREENS.clear()
     _CAMERAS.clear()
+    _SKIES.clear()
     _IN_ROOM.clear()
     _LAST.clear()
     _end_map()
@@ -2496,6 +2564,7 @@ def _read_again():
             _set_pose(bpy.context.scene)
         except ViewError as e:
             print("Rewraithed viewer:", e)
+    _sky(view)
     _redraw()
 
 
@@ -3251,6 +3320,95 @@ class REWR_VIEW_OT_map_room(_OnMap, bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _level_editor():
+    """The level editor's module, or None when that add-on is off."""
+    return sys.modules.get(getattr(getattr(bpy.types, "REWR_PT_panel", None), "__module__", None))
+
+
+def _why_not_edit(view):
+    """Why the level editor cannot open the room on show, or ""."""
+    build = _subject(view)[0]
+    if _level_editor() is None:
+        return "Turn on the add-on Rewraithed level editor"
+    if build in ("remaster", "uncut"):
+        return "The level editor cannot open the %s version of a room. Choose another version above" % _label(build)
+    return ""
+
+
+class REWR_VIEW_OT_edit(bpy.types.Operator):
+    bl_idname = "rewr_view.edit"
+    bl_label = "Edit This Room"
+    bl_description = "Open the room in the level editor, on the tab Rewraithed. The viewer closes it"
+    bl_options = {"UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        view = context.scene.rewr_viewer
+        if not view.open_unit or view.mode not in ("LEVEL", "COMPARE"):
+            return False
+        why = _why_not_edit(view)
+        if why:
+            cls.poll_message_set(why)
+        return not why
+
+    def invoke(self, context, event):
+        if _level_editor()._unit_changed(context.scene):
+            return context.window_manager.invoke_confirm(
+                self, event, title="Changes that are not saved",
+                message="%s in the level editor has changes. They are lost" % context.scene.rewr_open_unit, confirm_text="Open")
+        return self.execute(context)
+
+    def execute(self, context):
+        scene, view = context.scene, context.scene.rewr_viewer
+        build, unit = _subject(view)
+        version = EDITOR_VERSIONS.get(build, build)
+        try:
+            if scene.rewr_version != version:
+                scene.rewr_version = version
+        except TypeError:
+            self.report({"ERROR"}, "To edit %s, press Load Earlier Areas in the launcher" % _label(build))
+            return {"CANCELLED"}
+        if unit not in scene.rewr_units:
+            self.report({"ERROR"}, "The level editor has no %s in %s" % (unit, _label(build)))
+            return {"CANCELLED"}
+        scene.rewr_unit = unit
+        if "FINISHED" not in bpy.ops.rewraithed.open_unit():
+            self.report({"ERROR"}, "The level editor could not open %s (see its log)" % unit)
+            return {"CANCELLED"}
+        _close_room(view)
+        if not bpy.app.background:
+            bpy.app.timers.register(_editors_tab(), first_interval=0.0)
+        return {"FINISHED"}
+
+
+def _editors_tab():
+    """A timer that opens the sidebars on the level editor's tab. One that was closed has no tabs before it is drawn."""
+    tries = iter(range(20))
+
+    def step():
+        done = True
+        for area in _views_in(_this_window().screen):
+            area.spaces.active.show_region_ui = True
+            for region in area.regions:
+                if region.type == "UI":
+                    try:
+                        region.active_panel_category = "Rewraithed"
+                    except (AttributeError, TypeError, ValueError):
+                        done = False
+        return None if done or next(tries, None) is None else 0.1
+    return step
+
+
+def _close_room(view):
+    """Nothing is on show, as before the first room."""
+    _clear(maps=False)
+    view.open_unit, view.joined, view.mode = "", 0, "LEVEL"
+    view.items.clear()
+    _select(view, "")
+    _sky(view)
+    _layout()
+
+
 class REWR_VIEW_OT_picture(bpy.types.Operator):
     bl_idname = "rewr_view.picture"
     bl_label = "Save Picture"
@@ -3429,7 +3587,7 @@ def _next_rooms(view):
 
 def _pick_in_editor(scene, build, unit):
     """The level editor's unit box gets the room too, if the editor is on the same version of the game and has it."""
-    version = {"retail": "MAIN", "lost": "LOST"}.get(build, build)
+    version = EDITOR_VERSIONS.get(build, build)
     if getattr(scene, "rewr_version", None) == version and unit in scene.rewr_units:
         scene.rewr_unit = unit
 
@@ -3450,10 +3608,20 @@ def _realm_update(self, context):
             return
         _set_realm(self.realm.lower())
         _set_kinds(self)
+        _sky(self)
         if self.open_unit and self.mode == "COMPARE":
             _comparison(self.open_unit, self.first, self.second, self.realm.lower())
     except ViewError as e:
         print("Rewraithed viewer:", e)
+
+
+def _clock_update(self, context):
+    try:
+        _set_time_of_day(self)
+    except ViewError as e:
+        print("Rewraithed viewer:", e)
+    _sky(self)
+    _redraw()
 
 
 class RewraithedRow(bpy.types.PropertyGroup):
@@ -3533,6 +3701,10 @@ class RewraithedView(bpy.types.PropertyGroup):
     map_hidden: StringProperty()                    # the rows of the Areas panel that are off, as one text
     above: BoolProperty(name="From Above", update=_above_update,
                         description="Look straight down, with north at the top. Again: the camera of before")
+    clock: BoolProperty(name="Time of Day", update=_clock_update,
+                        description="Show the room at a time of the day, with its background. The game does this only with -uncut")
+    hour: FloatProperty(name="Hour", default=12, min=0, max=24, step=25, precision=2, update=_clock_update,
+                        description="Dawn is from 6 to 7, dusk from 18 to 19. Drag it")
     look: EnumProperty(name="Show As", update=lambda self, c: _set_look(self.look), items=[
         ("TEXTURED", "Textured", "As in the game, without its light"),
         ("UNTEXTURED", "Untextured", "The shape alone, in one colour"),
@@ -3845,6 +4017,107 @@ def draw_script(layout, view, rows=14):
     layout.template_list("REWR_VIEW_UL_script", "", view, "lines", view, "line", rows=rows)
 
 
+_SWATCHES = {}      # colour -> its square, Blender's previews
+
+
+def _swatch(rgb):
+    """The icon of a colour, red, green and blue as bytes."""
+    if "all" not in _SWATCHES:
+        _SWATCHES["all"] = bpy.utils.previews.new()
+    icons, name = _SWATCHES["all"], "%02x%02x%02x" % rgb
+    if name not in icons:
+        icon = icons.new(name)
+        icon.image_size = 16, 16
+        icon.image_pixels_float = [*(c / 255 for c in rgb), 1.0] * 256
+    return icons[name].icon_id
+
+
+def _from_where(x, y, z):
+    """A direction as text. North is up when the camera looks from above."""
+    if not (x or y or z):
+        return "nowhere"
+    up = round(math.degrees(math.atan2(z, math.hypot(x, y))))
+    if abs(up) > 80:
+        return "above" if up > 0 else "below"
+    sides = "east", "north-east", "north", "north-west", "west", "south-west", "south", "south-east"
+    side = sides[round(math.atan2(y, x) / (math.tau / 8)) % 8]
+    return side + (", %d\u00b0 %s" % (abs(up), "up" if up > 0 else "down") if up else "")
+
+
+def _lamp_rows(col, lamps):
+    for x, y, z, *colour in lamps:
+        rgb = tuple(max(0, min(c >> 4, 255)) for c in colour)       # as the level editor shows them: 4096 is full
+        row = col.row()
+        row.active = any(rgb)
+        row.label(text="From %s" % _from_where(x, y, z) if any(rgb) else "Off", icon_value=_swatch(rgb))
+        _right(row).label(text="%d %d %d" % rgb)
+
+
+def _reached(room, realm):
+    """{number of a group: the names of the objects that ask for it}"""
+    out, i = {}, ("material", "spectral").index(realm)
+    for it, numbers in zip(room.level.terrain.intros, room.settings.objects):
+        if it.name.lower() not in ("marker", "campath"):
+            out.setdefault(numbers[i], []).append("%s #%d" % (it.name, it.intronum))
+    return out
+
+
+def draw_music(layout, view, room):
+    s, settings = _library("daylight").roomsettings, room.settings
+    box = layout.box().column(align=True)
+    name = s.THEMES.get(settings.theme.lower())
+    box.label(text="%s (%s)" % (name, settings.theme) if name else settings.theme or "No music of its own", icon="PLAY_SOUND")
+    _value_row(box, "Mood", s.mood(settings.flags) or "Calm")
+    known = [(bit, text) for bit, text in s.NAMES if settings.flags & bit]
+    rest = settings.flags & ~sum(bit for bit, _ in s.NAMES) & ~sum(bit for _, bit in s.MOODS)
+    texts = [text for _, text in known] + [hex(1 << i) for i in range(32) if rest >> i & 1]
+    for i, text in enumerate(texts or ["None"]):
+        _value_row(box, "" if i else "Flags", text)
+    mine = [e for e in room.elements if e.kind == "event" and "SETMUSICMODIFIER" in e.script]
+    if mine and view.mode == "LEVEL":
+        box.label(text="Events that change it")
+        for e in mine:
+            o = box.operator("rewr_view.select", text=e.label, icon_value=_dot("event"))
+            o.target, o.go = "%s/%s" % (room.unit, e.key), True
+
+
+def draw_clock(layout, view, room):
+    daylight = _library("daylight")
+    box = layout.box().column(align=True)
+    row = box.row()
+    row.prop(view, "clock")
+    minute = _minute(view) % daylight.DAY_MINUTES
+    if view.clock:
+        _right(row).label(text="%d:%02d, %s" % (*divmod(minute, 60), daylight.PHASES[daylight.phase(minute)].lower()))
+    row = box.row()
+    row.active = view.clock
+    row.prop(view, "hour", slider=True)
+    if not daylight.follows(room):
+        box.label(text="Only its sunbeams follow the clock" if room.beams.any() else "This room does not follow the clock", icon="INFO")
+    elif view.realm == "SPECTRAL":
+        box.label(text="Only the material realm follows the clock", icon="INFO")
+    else:
+        box.label(text="In the game only with -uncut", icon="INFO")
+
+
+def draw_lights(layout, view, room):
+    s, settings, realm = _library("daylight").roomsettings, room.settings, view.realm.lower()
+    box = layout.box().column(align=True)
+    box.label(text="Lights, %s realm" % realm, icon="LIGHT_SUN")
+    lamps, group = s.light_of(settings, realm)
+    box.label(text="Raziel" if group is None else "Raziel: the light of group 0" if lamps else "Raziel: the game's own light")
+    _lamp_rows(box, lamps or ())
+    users, own = _reached(room, realm), range(len(settings.groups[realm]))
+    for n in sorted({*own, *users}):
+        names = users.get(n, [])
+        lamps, _ = s.light_of(settings, realm, (n, n))
+        box.separator()
+        box.label(text="Group %d: %s%s" % (n, names[0] if len(names) == 1 else "%d objects" % len(names),
+                                           ", as in the material realm" if lamps and n not in own else ""))
+        if n in own:
+            _lamp_rows(box, lamps)
+
+
 class REWR_VIEW_UL_elements(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_property, index=0):
         row = layout.row(align=True)
@@ -3923,6 +4196,18 @@ class _Overlays(_Open):
 
     def draw(self, context):
         draw_overlays(self.layout, context.scene.rewr_viewer)
+
+
+class _MusicAndLight(_Open):
+    bl_label = "Music and Light"
+
+    def draw(self, context):
+        layout, view = self.layout, context.scene.rewr_viewer
+        room = _known(*_subject(view))
+        draw_music(layout, view, room)
+        draw_clock(layout, view, room)
+        draw_lights(layout, view, room)
+        layout.operator("rewr_view.edit", icon="GREASEPENCIL")
 
 
 class _Changes:
@@ -4112,13 +4397,13 @@ def _column(side, *bodies, **more):
 
 # from top to bottom
 PANELS = (*_sidebar("Viewer", _Room, _Areas, _Apart, _MapRoom, _Behind,
-                    _Overlays, _Changes, _Elements, _Inspector, _Links, _Script),
+                    _Overlays, _MusicAndLight, _Changes, _Elements, _Inspector, _Links, _Script),
           *_sidebar("Maps", _Maps),
           *_sidebar("Characters", _Characters, _ShowAs, _CharacterChanges, _Animations, _Character, _CharacterRooms),
           *_column("left", _Room, _CharacterList),
           *_column("left", _Maps, bl_options={"DEFAULT_CLOSED"}),
           *_column("left", _Areas, _Apart, _Overlays, _Elements),
-          *_column("right", _MapRoom, _Behind, _Changes, _Inspector, _Links, _CharacterChanges, _Animations, _Character, _ShowAs,
+          *_column("right", _MapRoom, _Behind, _Changes, _Inspector, _Links, _MusicAndLight, _CharacterChanges, _Animations, _Character, _ShowAs,
                    _CharacterRooms))
 
 
@@ -4512,7 +4797,7 @@ CLASSES = (RewraithedRow, RewraithedLine, RewraithedClip, RewraithedView, Rewrai
            REWR_VIEW_OT_neighbours, REWR_VIEW_OT_reload, REWR_VIEW_OT_show, REWR_VIEW_OT_step, REWR_VIEW_OT_character,
            REWR_VIEW_OT_clip, REWR_VIEW_OT_play, REWR_VIEW_OT_key, REWR_VIEW_OT_select,
            REWR_VIEW_OT_pick, REWR_VIEW_OT_go, REWR_VIEW_OT_map, REWR_VIEW_OT_stop, REWR_VIEW_OT_load_rest,
-           REWR_VIEW_OT_close_map, REWR_VIEW_OT_area, REWR_VIEW_OT_map_room, REWR_VIEW_OT_picture, REWR_VIEW_MT_first,
+           REWR_VIEW_OT_close_map, REWR_VIEW_OT_area, REWR_VIEW_OT_map_room, REWR_VIEW_OT_picture, REWR_VIEW_OT_edit, REWR_VIEW_MT_first,
            REWR_VIEW_MT_second, REWR_VIEW_UL_elements, REWR_VIEW_UL_script, REWR_VIEW_UL_clips, *PANELS)
 HANDLERS = (("undo_post", _after_undo), ("redo_post", _after_undo), ("load_post", _after_load),
             ("frame_change_pre", _on_frame), ("animation_playback_pre", _on_play), ("animation_playback_post", _on_play))
@@ -4557,13 +4842,14 @@ def unregister():
         _end_clip(scene)
     if _CAMERAS:
         _above_update(SimpleNamespace(above=False), None)
+    _sky(SimpleNamespace(clock=False))
     _remove_workspaces()
     _show_panels()
     for km, item in _ADDED.pop("keys", ()):
         km.keymap_items.remove(item)
     for handler in _ADDED.pop("draw"):
         bpy.types.SpaceView3D.draw_handler_remove(handler, "WINDOW")
-    for pictures in (_DOTS, _FACES):
+    for pictures in (_DOTS, _FACES, _SWATCHES):
         if pictures:
             bpy.utils.previews.remove(pictures.pop("all"))
     for name, f in HANDLERS:

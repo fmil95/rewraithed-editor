@@ -75,6 +75,23 @@ class Drm:
     def pack(self, fmt, off, *values):
         struct.pack_into("<" + fmt, self.body, off, *values)
 
+    def set_ptr(self, off, value):
+        """Make the word at `off` a pointer to body offset `value`, or NULL for None."""
+        self.pack("I", off, value or 0)
+        if value is None and off in self.reloc:
+            self.reloc.remove(off)
+            self.reloc_order.remove(off)
+        elif value is not None and off not in self.reloc:
+            self.reloc.add(off)
+            self.reloc_order.append(off)
+
+    def append(self, data):
+        """Add `data` at the end of the body, in whole words. Returns its offset."""
+        self.body += b"\0" * (-len(self.body) % 4)
+        at = len(self.body)
+        self.body += data + b"\0" * (-len(data) % 4)
+        return at
+
     def insert(self, at, nbytes, fill=b"\0", keep=()):
         """Insert `nbytes` (a multiple of 4) at body offset `at`.
 

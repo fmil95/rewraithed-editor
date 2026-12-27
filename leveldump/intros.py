@@ -21,7 +21,7 @@ Import (`apply_intros`), on the full intros OBJ:
   that type in this level, else from one in the template units; a type the
   unit doesn't load yet is appended to Level.objectNameList. A template from
   another unit brings a copy of its data block (copy_intro_data), with the
-  commands that name things of the source unit adjusted.
+  commands that name things of the source unit adjusted. It gets light group 0.
 
 In the main game nothing else in a level points into the intro list (checked
 on all units: only Level.introList and Terrain.introList, which are the same
@@ -39,6 +39,7 @@ import struct
 
 from drm import Drm
 from level import SIZEOF_INTRO, parse_level
+from roomsettings import INTRO_GROUPS
 
 ARROW = 60          # game units
 SPECIAL_TYPES = {"raziel", "marker", "campath"}   # placed by the engine, not in objectNameList
@@ -188,6 +189,8 @@ def apply_intros(data, obj_path, scale=0.01, template_levels=()):
             tl, tit = templates[typ.lower()]
             typ = typ.lower()
             rec = bytearray(tl.drm.body[tit.offset: tit.offset + SIZEOF_INTRO])
+            for k in INTRO_GROUPS:
+                rec[k] = 0             # its number is that of a light in its own unit
             ptrs = {0x30: None, 0x34: None, 0x38: None, 0x3C: None}
             if tit.has_data:
                 block, dropped = copy_intro_data(tl.drm, tl.drm.ptr(tit.offset + 0x30), L.streamUnitID)

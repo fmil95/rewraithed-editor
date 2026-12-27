@@ -15,9 +15,11 @@ import numpy as np
 
 import analyze
 import level as lvl
+import roomsettings
 import textures
 
 from . import atlas as atl
+from . import daylight
 from . import elements as elem
 from . import layouts
 from .sources import BuildError
@@ -57,6 +59,9 @@ class Room:
     portals: List[lvl.Portal]
     elements: List[elem.Element]
     problems: List[str]
+    settings: roomsettings.Settings     # its music and its lights
+    full: Dict[str, np.ndarray]         # realm -> (vertices, 3) bytes: the colours that the clock starts from (daylight.py)
+    beams: np.ndarray                   # the vertices of sunbeams, as a mask
 
     @property
     def drawn(self):
@@ -71,10 +76,13 @@ class Room:
 def _colours(level):
     t = level.terrain
     material = np.array([(v.r0, v.g0, v.b0) for v in t.vertices], "u1").reshape(-1, 3)
-    if not t.morph_colors:
-        return {"material": material, "spectral": material}
-    c = np.array(t.morph_colors, "u4")
-    return {"material": material, "spectral": np.stack([(c & 31) << 3, (c >> 2) & 0xF8, (c >> 7) & 0xF8], 1).astype("u1")}
+    return {"material": material, "spectral": _bytes(t.morph_colors) if t.morph_colors else material}
+
+
+def _bytes(words):
+    """Colours of 15 bits as bytes."""
+    c = np.array(words, "u4")
+    return np.stack([(c & 31) << 3, (c >> 2) & 0xF8, (c >> 7) & 0xF8], 1).astype("u1")
 
 
 def from_files(unit, build, drm, crm=None, pages=None, unit_name=None, elements=True):
@@ -119,6 +127,8 @@ def _room(unit, build, level, source, texels, unit_name, elements):
     offset = np.array(moves or [(0, 0, 0)], int)[move]
     stored = {"material": analyze.material_positions(level), "spectral": analyze.spectral_positions(level)}
     colours = _colours(level)
+    full = {"material": _bytes([v.rgb15 for v in t.vertices])}
+    full["spectral"] = colours["spectral"] if t.morph_colors else full["material"]
 
     atlas = None
     if texels is None:
@@ -133,7 +143,9 @@ def _room(unit, build, level, source, texels, unit_name, elements):
         np.array([-1 if owner[i] is None else owner[i] for i in kept], int),
         corners, texture, pages, atlas,
         [Group(tree.index, tree.ID, tree.flags & 0xFFFF, tuple(tree.globalOffset)) for tree in t.trees],
-        t.portals, elem.read(level, owner, offsets, source, problems, unit_name) if elements else [], problems)
+        t.portals, elem.read(level, owner, offsets, source, problems, unit_name) if elements else [], problems,
+        roomsettings.read(level.drm, [it.offset for it in t.intros], problems),
+        {r: full[r][vertex] for r in REALMS}, daylight.beams(level)[vertex])
 
 
 def load_room(build, unit, elements=True):

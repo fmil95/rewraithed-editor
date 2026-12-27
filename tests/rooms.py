@@ -8,7 +8,7 @@ of one doorway and of one trigger.
 The pages are 4-, 8- and 16-bit. The room also has a path, a marker, a plan
 marker, an effect, a camera key and two events. It has a sound only with
 `sound`: the prototypes before May have no such list. It has walls to climb and
-gates only with marked().
+gates only with marked(). Only May and July have a light for Raziel.
 
 drm() writes the same room in the layout of five builds. The offsets are here
 a second time, and not taken from viewer/layouts.py: that is what is tested.
@@ -55,6 +55,19 @@ ZONE, UNIT, FAR, FARTHER = 8, 1234, 99, 1301        # the trigger's number. The 
 SOUND = (4584, (70, 30, 10))
 PLAN = [((20, 80, 0), 1), ((40, 80, 0), 2)]
 CAMERAS = [((-500, 10, 300), 6, (50, 50, 0)), ((0, 0, 900), 6, (0, 0, 0))]
+# the room's settings. A lamp: where it is, then its colour. A theme of an old build is a longer word
+THEME, FLAGS = "pl", 0x4 | 0x200 | 0x800
+BACKGROUND, SPECTRAL_BACKGROUND = (210, 40, 160), (60, 200, 90)
+DAY_LIGHT = [(500, 1500, 2500), (3500, 900, 2900), (1900, 3700, 2500), (1300, 2700, 700)]      # night, dawn, day, dusk
+DAY_BACKGROUND = [(200, 10, 90), (20, 220, 130), (240, 10, 240), (150, 140, 250)]
+LAMPS = [(4096, 0, 0, 1600, 0, 0), (0, -2896, 2896, 0, 800, 160), (0, 0, 0, 0, 0, 0)]
+OTHER_LAMPS = [(0, 0, 4096, 320, 640, 960), (-1000, 2000, 3000, 16, 32, 48), (7, 8, 9, 1, 2, 3)]
+RAZIEL_LIGHT = {"material": LAMPS, "spectral": OTHER_LAMPS}
+LIGHTS = {"material": [OTHER_LAMPS, LAMPS], "spectral": [LAMPS]}
+BARE = {"raziel": dict.fromkeys(LIGHTS), "lights": {**LIGHTS, "spectral": []}}       # for drm(): only the material groups
+DARK = {"raziel": dict.fromkeys(LIGHTS), "lights": dict.fromkeys(LIGHTS)}            # no light at all
+GAME_LIGHT = [(-2896, 0, 2896, 432, 432, 432), (4096, 0, 0, 432, 432, 432), (0, 2896, 2896, 432, 432, 432)]        # in program()
+LIGHT_GROUPS = {77: (1, 0), 78: (0, 3)}         # UniqueID -> its group in each realm. 3: the room has no such group
 EFFECTS = [("vmotest01", 4, (2, 3)), ("vmotest02", 8, (4, 1))]        # name, flags (8: it moves its vertices), vertices
 
 # events: number, things, [(condition, action)]. A script is a row of numbers, see words(): "@3" is a thing, ".50" an
@@ -69,6 +82,11 @@ EVENTS = [
       (None, "8 5 @0 .5 .8 @0 .5 .8 #57 13 #23 15 3 5 @5 .26 5 9")]),
     (-3, [("object", 78, UNIT)], [(None, "8 5 @0 .3 0 17 5 .500 8 5 ONCE 5 ?1 .13 5 13 5 @60 5 #9 12"), (None, None)]),
 ]
+
+
+def word(colour):
+    """A colour as the 15 bits that the game keeps beside it: the clock's light starts from those."""
+    return sum(c >> 3 << 5 * i for i, c in enumerate(colour))
 
 
 def words(script):
@@ -123,6 +141,7 @@ class July:
     fields = {"morph": 0x3C, "colours": 0x40, "trees": 0x44, "tree": 0x48, "signals": 0x50}
     effects, cameras, objects, loaded, water, events, plan, sounds = 0x8, 0x58, 0x8C, 0xBC, 0xC4, 0xDC, 0xE0, 0xE8
     texture, intro = 12, 0x4C
+    spectral_light, raziel = 0x54, 0x180
     lost = ()                       # signals that July does not have: (kind, words)
     stream, end, camera, shake = 18, 15, 3, 13
 
@@ -133,7 +152,7 @@ class April(July):
     fields = {"morph": 0x44, "colours": 0x48, "trees": 0x4C, "tree": 0x50, "signals": 0x58}
     lost = ((67, 1), (70, 0), (79, 3), (0, 1))
     stream, end, camera, shake = 78, 60, 15, 48
-    sounds = None
+    sounds = raziel = None
 
 
 class February(April):
@@ -141,6 +160,7 @@ class February(April):
     stream_id = 0xE8
     effects, cameras, objects, loaded, water, events, plan = 0x8, 0x50, 0x84, 0xB4, 0xBC, 0xD4, 0xD8
     texture, intro = 16, 0x50
+    spectral_light = None
     lost = ((67, 2), (69, 1), (70, 1), (34, 0))
 
 
@@ -153,7 +173,7 @@ class February16(February):
 
 class May(April):
     level, version, version_at, stream_id = 0x188, 0x3C204139, 0xF0, 0xF8
-    sounds = 0xE8
+    sounds, raziel = 0xE8, 0x180
 
 
 BUILDS = {"february": February, "february 16": February16, "april": April, "may": May, "july": July}
@@ -190,10 +210,11 @@ def crm():
 
 def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=(), intros=INTROS, build="july",
         move=(0, 0, 0), vertices=None, faces=FACES, textures=TEXTURES, short=0, events=EVENTS, paths=PATHS, sound=False,
-        objects=(), trees=TREES, morph=MORPH):
+        objects=(), trees=TREES, morph=MORPH, theme=THEME, flags=FLAGS, raziel=RAZIEL_LIGHT, lights=LIGHTS):
     """The room's level file. `at`: how far its doorway is moved. `more`: doorways
     without trigger faces, (door, to, at). `move`: how far all of it is moved.
-    `short`: bytes that are missing at the end of the Level. `objects`: those that it loads."""
+    `short`: bytes that are missing at the end of the Level. `objects`: those that it loads. `raziel`, `lights`: None
+    for a realm that has none."""
     b = BUILDS[build]
     f = Image(b.level - short)
     pack = lambda fmt, *v: struct.pack("<" + fmt, *v)       # noqa: E731
@@ -216,7 +237,7 @@ def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=
     places = vertices or VERTICES
     more_places = len(places) - len(VERTICES)
     moved = [away(tuple(a + b for a, b in zip(v, at)) if i > 4 else v) for i, v in enumerate(places)]
-    block(0x1C, b"".join(pack("hhhHBBBB", *v, 0, *c, 0) for v, c in zip(moved, COLOURS + COLOURS[-1:] * more_places)))
+    block(0x1C, b"".join(pack("hhhHBBBB", *v, word(c), *c, 0) for v, c in zip(moved, COLOURS + COLOURS[-1:] * more_places)))
     other = b"".join(pack("i", kind) + pack("i", 60) * words for kind, words in b.lost)      # 60: as if it was an end mark
     camera = f.add(b"".join(pack("12h", *away(p), number, 1, 2, 3, 0, *away(to_), 0) for p, number, to_ in CAMERAS))
     struct.pack_into("<i", f.body, b.cameras, len(CAMERAS))
@@ -235,12 +256,15 @@ def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=
     face_list = block(0x20, b"".join(pack("HHHBbHH", i, j, k, 0x44 if t in ("door", "zone") else 0, 0, 0,
                                           special[t] if t in special else b.texture * t)
                                      for i, j, k, t in faces))
+    block(0x24, pack("6h", 0, 0, 0, 0, 0, 0x1000))              # normals: none, and up
+    struct.pack_into("<i", f.body, terrain + 0x18, 2)
     start = block(0x34, b"".join(pack("BBHBBHBBH", *t).ljust(b.texture, b"\x77") for t in textures))
     f.point(terrain + 0x38, start + b.texture * len(textures))
     link = b.intro - July.intro
     placed = block(0x0C, b"".join(_name(n) + pack("ii", num, uid) + b"\x77" * link +
-                                  (pack("4h4hiI", 0, 0, turn, 0, *away(p), 640, 0, flags).ljust(0x28, b"\0") + pack("6h", 0, 0, *sp, 0))
-                                  for n, num, uid, p, turn, sp, flags in intros))
+                                  (pack("4h4hiI", 0, 0, turn, LIGHT_GROUPS.get(uid, (0, 0))[0], *away(p), 640, 0, bits).ljust(0x28, b"\0") +
+                                   pack("6h", LIGHT_GROUPS.get(uid, (0, 0))[1], 0, *sp, 0))
+                                  for n, num, uid, p, turn, sp, bits in intros))
     for i, intro in enumerate(intros):
         if intro[2] in paths:
             keys = paths[intro[2]]
@@ -266,14 +290,16 @@ def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=
     struct.pack_into("<i", f.body, b.effects, len(EFFECTS))
     effect = f.add(bytes(0x3C * len(EFFECTS)))
     f.point(b.effects + 4, effect)
-    for i, (n, flags, which) in enumerate(EFFECTS):
+    for i, (n, bits, which) in enumerate(EFFECTS):
         o = effect + 0x3C * i
-        struct.pack_into("<Hhhhhh", f.body, o, flags, 0, 0, 0, 0, 40)
+        struct.pack_into("<Hhhhhh", f.body, o, bits, 0, 0, 0, 0, 40)
         struct.pack_into("<i", f.body, o + 0x28, len(which))
         # a vertex that moves has its place too, and one that only changes its light has another word
-        f.point(o + 0x2C, f.add(b"".join(pack("5h", v, *moved[v], 5) if flags & 8 else pack("2h", v, 5) for v in which)))
+        f.point(o + 0x2C, f.add(b"".join(pack("5h", v, *moved[v], 5) if bits & 8 else pack("2h", v, 5) for v in which)))
         f.point(o + 0x38, f.add(_name(n)))
     _events(f, b.events, events, pack)
+    if not short:
+        _settings(f, b, theme, flags, raziel, lights, pack)
 
     def doorway(number, to, at):
         corners = [away(tuple(a + b for a, b in zip(c, at))) for tri in QUAD for c in tri]
@@ -286,18 +312,48 @@ def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=
     block(b.fields["morph"], b"".join(pack("7h", *d, i, *moved[i]) for i, d in morph.items()) + pack("7h", 0, 0, 0, -1, 0, 0, 0))
     block(b.fields["colours"], pack("%dH" % len(places), *SPECTRAL + SPECTRAL[-1:] * more_places))
     tree = block(b.fields["tree"], bytes(0x24 * len(trees)))
-    for i, (first, count, number, offset) in enumerate(trees):
+    for i, (first, count, number, offset, *bits) in enumerate(trees):
         leaf = f.add(bytes(0x30))
         f.point(leaf + 8, face_list + 12 * first)
         struct.pack_into("<hh", f.body, leaf + 12, count, 2)
+        struct.pack_into("<12h", f.body, leaf + 16, *([-30000] * 3 + [30000] * 3) * 2)     # a box around all of it
         o = tree + 0x24 * i
         for k, to_ in ((0, leaf), (4, leaf), (8, leaf + 0x30)):
             f.point(o + k, to_)
-        struct.pack_into("<hhhhhhhh", f.body, o + 12, *offset, 0, 0, 0, 0, number)
+        struct.pack_into("<hhhhhhhh", f.body, o + 12, *offset, *(bits or (0,)), 0, 0, 0, number)
     for field, n in ((0x08, len(intros)), (0x10, len(places)), (0x14, len(faces)), (b.fields["trees"], len(trees))):
         struct.pack_into("<i", f.body, terrain + field, n)
     struct.pack_into("<i", f.body, b.numbers, len(intros))
     return f.file()
+
+
+def light_group(lamps):
+    """Two matrices: a row is where a lamp is, and in the second one a column is its colour."""
+    return b"".join(struct.pack("<9h", *numbers).ljust(32, b"\0") for numbers in
+                    ([n for lamp in lamps for n in lamp[:3]], [lamp[3 + c] for c in range(3) for lamp in lamps]))
+
+
+def program():
+    """The game's program on its disc: it has the light for objects without one."""
+    return b"PS-X EXE" + bytes(range(1, 97)) + light_group(GAME_LIGHT) + bytes(range(1, 97))
+
+
+def _settings(f, b, theme, flags, raziel, lights, pack):
+    """The music, the lights and the colours of the day."""
+    if theme is not None:
+        f.point(b.version_at + 4, f.add(theme.encode() + b"\0"))
+    struct.pack_into("<i", f.body, b.signals - 4, flags)
+    f.body[0x3C:0x3F], f.body[0x40:0x43] = bytes(BACKGROUND), bytes(SPECTRAL_BACKGROUND)
+    struct.pack_into("<12h12B", f.body, b.version_at + 0x4C, *sum(DAY_LIGHT, ()), *sum(DAY_BACKGROUND, ()))
+    for i, realm in enumerate(("material", "spectral")):
+        at = (0x4, b.spectral_light)[i]
+        if at is not None and lights[realm] is not None:
+            head = f.add(pack("4Bii", 0, 0, 0, 0, len(lights[realm]), 0))
+            f.point(at, head)
+            if lights[realm]:
+                f.point(head + 8, f.add(b"".join(map(light_group, lights[realm]))))
+        if b.raziel is not None and raziel[realm]:
+            f.point(b.raziel + 4 * i, f.add(light_group(raziel[realm])))
 
 
 def _events(f, field, events, pack):

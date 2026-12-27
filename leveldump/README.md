@@ -194,6 +194,15 @@ texture page and palette words. Every terrain page seen so far is 4-bit.
 Tested in `under1`: the extruded platform's top re-textured in Blender with the
 carved face from page `000c`/palette `34ba`, shown in the port.
 
+### Music, flags and lights
+
+`leveldump.py --obj` also writes `<unit>_room.json`: the room's music theme, its flags, Raziel's lights, the light
+groups of each realm, and the group of each object by its UniqueID. Change them there, and give the file to
+`levelpatch.py --room`. It writes only what differs, and leaves alone what is not in the file. `roomsettings.py`
+tells what the numbers mean.
+
+A light changes in place. A longer list of groups goes to the end of the level. Groups cannot be removed.
+
 ### Objects and markers (intros)
 
 `leveldump.py --obj` also writes `<unit>_intros.obj`: one small arrow per intro,

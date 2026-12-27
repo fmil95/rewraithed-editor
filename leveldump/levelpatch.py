@@ -36,6 +36,7 @@ import analyze  # noqa: E402
 import disc  # noqa: E402
 import edit  # noqa: E402
 import level as lvl  # noqa: E402
+import roomsettings  # noqa: E402
 import vrambudget  # noqa: E402
 
 
@@ -137,33 +138,43 @@ def apply_hill(ed, cx, cy, radius, height, tint=None):
 
 
 def verify(data):
-    """Re-read the output and check the rebuilt bounds the same way leveldump does."""
+    """Re-read the output and check the rebuilt bounds the same way leveldump does. Returns the level and its faults:
+    {(kind, its tree or face): (how bad it is, as a number, and the fault as text)}."""
     L = lvl.parse_level(data)
     mat, spec = analyze.material_positions(L), analyze.spectral_positions(L)
-    bad = []
+    faults = {}
     import units
     try:
         starts = {m for m, _ in units.walk_signals(L.drm)}
         base = L.terrain.ptrs["signals"]
         for fi, f in enumerate(L.terrain.faces):
             if f.attr & 0xC0 and f.textoff != 0xFFFF and base + f.textoff not in starts:
-                bad.append("trigger face %d points at 0x%x, not at a MultiSignal" % (fi, base + f.textoff))
+                faults["trigger", fi] = 1, "trigger face %d points at 0x%x, not at a MultiSignal" % (fi, base + f.textoff)
     except ValueError as e:
-        bad.append("signal list: %s" % e)
+        faults["signals", None] = 1, "signal list: %s" % e
     for tr in L.terrain.trees:
+        def fault(kind, number, text):
+            faults[kind, tr.index] = number, "tree %d: %s" % (tr.index, text)
         st = analyze.walk(tr)
-        bad += ["tree %d: %s" % (tr.index, p) for p in st.problems]
+        if st.problems:
+            fault("structure", len(st.problems), ", ".join(st.problems))
         for realm, bc in analyze.check_leaves(L, tr, mat, spec).items():
             if bc.count and bc.box_contains1 != bc.count:   # the original data is up to 1 unit off
-                bad.append("tree %d: %d %s leaf boxes do not contain their vertices"
-                           % (tr.index, bc.count - bc.box_contains1, realm))
+                n = bc.count - bc.box_contains1
+                fault(realm + " boxes", n, "%d %s leaf boxes do not contain their vertices" % (n, realm))
         sp, er = analyze.check_nodes(L, st, mat, spec)
         for realm, bc in sp.items():
             if bc.max_overshoot > 3:
-                bad.append("tree %d: %s node sphere misses a vertex by %.1f" % (tr.index, realm, bc.max_overshoot))
-        if any(v > 26.5 for v in er.max_diff.values()):
-            bad.append("tree %d: error field off by %.1f" % (tr.index, max(er.max_diff.values())))
-    return L, bad
+                fault(realm + " spheres", bc.max_overshoot, "%s node sphere misses a vertex by %.1f" % (realm, bc.max_overshoot))
+        worst = max(er.max_diff.values())
+        if worst > 26.5:
+            fault("error field", worst, "error field off by %.1f" % worst)
+    return L, faults
+
+
+def new_faults(before, after):
+    """The texts of the faults that verify() did not find before, or that are worse now."""
+    return [text for what, (number, text) in after.items() if number > before.get(what, (0,))[0]]
 
 
 def main(argv=None):
@@ -187,6 +198,7 @@ def main(argv=None):
                     help="these monsters no longer respawn once killed (intro flag 0x400), e.g. wallcr")
     ap.add_argument("--intro-templates", default="", metavar="UNITS",
                     help="comma-separated units to copy new intro types from (with --disc), e.g. city9")
+    ap.add_argument("--room", metavar="JSON", help="edited <unit>_room.json of leveldump.py --obj: the room's music, flags and lights")
     ap.add_argument("--hill", nargs=4, type=float, metavar=("X", "Y", "RADIUS", "HEIGHT"),
                     help="test edit: smooth bump of HEIGHT game units around (X, Y)")
     ap.add_argument("--tint", nargs=3, type=int, metavar=("R", "G", "B"), help="colour the --hill towards this")
@@ -219,6 +231,7 @@ def main(argv=None):
     if not (args.output or args.install):
         ap.error("give -o and/or --install")
 
+    original = data
     if args.intros_obj:
         import intros
         tmpl = []
@@ -267,6 +280,13 @@ def main(argv=None):
         for line in lines:
             print(line)
 
+    if args.room:
+        L = lvl.parse_level(data)
+        with open(args.room) as f:
+            if roomsettings.apply(L, json.load(f)):
+                data = L.drm.to_bytes()
+                print("room: other music, flags or lights")
+
     if args.material_obj and changes_layout(data, args.material_obj,
                                             args.map or _default_map(args.material_obj, unit, "material")):
         if args.spectral_obj or args.hill:
@@ -291,11 +311,14 @@ def main(argv=None):
         print("warning:", w)
     print("rebuilt: " + ", ".join("%s=%d" % kv for kv in ed.summary.items()))
     print("size %d -> %d bytes" % (len(data), len(out)))
-    L, bad = verify(out)
-    for b in bad:
-        print("CHECK FAILED:", b)
+    faults = verify(out)[1]
+    bad = new_faults(verify(original)[1], faults) if faults else []
+    for text in bad:
+        print("CHECK FAILED:", text)
     if bad:
         return 1
+    for _, text in faults.values():
+        print("the room had this fault before:", text)
 
     _write(args, unit, out)
     return 0

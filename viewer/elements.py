@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 import analyze
+import roomsettings
 import units
 
 from . import scripts, signals, walls
@@ -263,7 +264,7 @@ def objects(level, problems):
             it.name.lower(), it.intronum, place=it.position, spectral_place=moved if moved != it.position else None, turn=it.rotation[2],
             props={"Type": it.name, "Number": it.intronum, "UniqueID": it.UniqueID, "Turn": it.rotation,
                    "Flags": it.flags & 0xFFFFFFFF, "Reach": it.maxRad, "Mesh colour": it.meshColor & 0xFFFF,
-                   "Spectral light group": it.specturalLightGroup, "Own data": it.has_data}))
+                   "Light group": d.body[it.offset + roomsettings.INTRO_GROUPS[0]], "Spectral light group": it.specturalLightGroup, "Own data": it.has_data}))
         if it.has_multiSpline:
             try:
                 out[-1].path, more = _path(d, d.ptr(it.offset + 0x38))

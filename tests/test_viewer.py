@@ -3,6 +3,9 @@
     python -m unittest discover -s editor/tests
 """
 
+import contextlib
+import io
+import json
 import os
 import random
 import struct
@@ -12,6 +15,7 @@ import time
 import unittest
 import zlib
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 
@@ -19,11 +23,20 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 
 import rooms  # noqa: E402
-from viewer import (animation, archives, areas, atlas, characters, compare, elements, joined, layouts, picture, portrait, scene,  # noqa: E402
+from viewer import (animation, archives, areas, atlas, characters, compare, daylight, elements, joined, layouts, picture, portrait, scene,  # noqa: E402
                     scripts, signals, sources, walls, world)
 import disc  # noqa: E402
 import drm  # noqa: E402
+import level  # noqa: E402
+import roomsettings  # noqa: E402
 import textures  # noqa: E402
+
+TOOLS = os.path.join(os.path.dirname(HERE), "leveldump")
+sys.path.insert(0, TOOLS)
+import bspbuild  # noqa: E402
+import intros  # noqa: E402
+import levelpatch  # noqa: E402
+sys.path[:] = [p for p in sys.path if p != TOOLS]           # each of them adds it too
 
 os.environ["REWRAITHED_REMASTER"] = os.path.join(HERE, "nowhere")     # not the one that Steam has
 OLD = tuple(b for b in rooms.BUILDS if b != "july")
@@ -37,6 +50,28 @@ def things(room):
     """All that is in a room. Not the other signals of its doorway: rooms.py gives the prototypes some that July does not know."""
     return [(e.key, e.label, e.place, e.spectral_place, e.turn, e.shape, e.path, e.box, e.spectral_box, e.script,
              {k: v for k, v in e.props.items() if (e.kind, k) != ("portal", "Fires")}, e.links) for e in room.elements]
+
+
+def settings_of(data):
+    """The settings of a level file, as leveldump.py writes them and levelpatch.py reads them."""
+    return json.loads(json.dumps(roomsettings.room(level.parse_level(data))))
+
+
+def edited(data, change):
+    """(whether something changed, the file after `change` of its settings). All else that is read from it is the same."""
+    want, at = settings_of(data), level.parse_level(data)
+    change(want)
+    changed = roomsettings.apply(at, want)
+    out = at.drm.to_bytes()
+    assert settings_of(out) == want, (settings_of(out), want)
+    return changed, out
+
+
+def differs(a, b):
+    """The offsets in the body that are not the same in two level files."""
+    head = drm.Drm(a).header_size
+    assert len(a) == len(b) and a[:head] == b[:head], "other pointers"
+    return [i - head for i in range(head, len(a)) if a[i] != b[i]]
 
 
 def rgba(c):
@@ -368,6 +403,372 @@ class Scripts(unittest.TestCase):
         self.assertEqual(([e for e in room.elements if e.kind == "event"], room.problems), ([], []))
 
 
+class Settings(unittest.TestCase):
+    def test_music_and_flags(self):
+        s = read().settings
+        self.assertEqual((s.theme, s.flags, roomsettings.mood(s.flags)), (rooms.THEME, rooms.FLAGS, "Suspense"))
+        self.assertEqual(read(theme=None).settings.theme, "")
+        self.assertEqual([roomsettings.mood(f) for f in (0x20 | 0x4, 0x8 | 0x4, 0x3C, 0x20, 0x200)],
+                         ["Suspense", "Danger", "Combat", "Puzzle", ""])
+        self.assertTrue(set(roomsettings.THEMES) >= {rooms.THEME} and all(len(k) == 2 for k in roomsettings.THEMES))
+
+    def test_lights(self):
+        s = read().settings
+        lists = lambda lamps: [list(lamp) for lamp in lamps]        # noqa: E731
+        self.assertEqual(s.raziel, {r: lists(rooms.RAZIEL_LIGHT[r]) for r in scene.REALMS})
+        self.assertEqual(s.groups, {r: [lists(g) for g in rooms.LIGHTS[r]] for r in scene.REALMS})
+        self.assertEqual(s.objects, [list(rooms.LIGHT_GROUPS.get(i[2], (0, 0))) for i in rooms.INTROS])
+        props = next(e for e in read().elements if e.key == "object:77").props
+        self.assertEqual((props["Light group"], props["Spectral light group"]), (1, 0))
+
+    def test_which_light_the_game_takes(self):
+        whole, bare = read().settings, read(**rooms.BARE).settings
+        first, second = whole.groups["material"]
+        took = lambda *a: roomsettings.light_of(*a)             # noqa: E731
+        self.assertEqual(took(whole, "spectral"), (whole.raziel["spectral"], None))
+        self.assertEqual(took(bare, "material"), (first, 0))
+        self.assertEqual(took(whole, "material", (1, 0)), (second, 1))
+        self.assertEqual(took(whole, "spectral", (1, 0)), (whole.groups["spectral"][0], 0))
+        self.assertEqual(took(bare, "spectral", (1, 0)), (second, 1), "the material group's number counts there")
+        self.assertEqual(took(whole, "spectral", (0, 3)), (None, 3))
+        none = read(**rooms.DARK).settings
+        self.assertEqual((none.groups, took(none, "spectral")), ({"material": [], "spectral": []}, (None, 0)))
+
+    def test_each_build(self):
+        whole = read().settings
+        for build in OLD:
+            s = read(build=build).settings
+            same = ("theme", "flags", "objects", "background", "day_light", "day_background")
+            self.assertEqual([getattr(s, k) for k in same], [getattr(whole, k) for k in same], build)
+            self.assertEqual(s.groups["material"], whole.groups["material"], build)
+            self.assertEqual(s.groups["spectral"], [] if build.startswith("february") else whole.groups["spectral"], build)
+            self.assertEqual(s.raziel, whole.raziel if build == "may" else dict.fromkeys(scene.REALMS), build)
+
+    def test_what_cannot_be_read(self):
+        data = bytearray(rooms.drm())
+        d = drm.Drm(bytes(data))
+        for at, what in ((d.ptr(0x04) + 4, "lights: 99999 groups"), (d.ptr(0x54) + 4, "lights: -4 groups")):
+            bad = bytearray(data)
+            struct.pack_into("<i", bad, d.header_size + at, int(what.split()[1]))
+            room = scene.from_files("test1", "tests", bytes(bad), rooms.crm())
+            self.assertEqual(room.problems, [what])
+            self.assertEqual((room.settings.theme, room.settings.raziel["material"][0][0]), (rooms.THEME, 4096))
+            with self.assertRaisesRegex(ValueError, "groups"):
+                roomsettings.read(drm.Drm(bytes(bad)))
+
+
+class Music(unittest.TestCase):
+    """roomsettings.apply: only what is asked for changes in the file."""
+    FLAGS, THEME = 0xCC, 0xF4
+
+    def edited(self, data, **new):
+        return edited(data, lambda s: s.update(new))
+
+    def test_no_change(self):
+        for kw in ({}, {"theme": None}, {"theme": "pillar1"}, rooms.BARE, rooms.DARK):
+            data = rooms.drm(**kw)
+            self.assertEqual(self.edited(data), (False, data))
+
+    def test_only_its_own_bytes(self):
+        data = rooms.drm()
+        at = drm.Drm(data).ptr(self.THEME)
+        for new, places in (({"theme": "wc"}, [at, at + 1]), ({"flags": rooms.FLAGS ^ 0x2}, [self.FLAGS]),
+                            ({"theme": "uc", "flags": 0}, [self.FLAGS, self.FLAGS + 1, at, at + 1])):
+            changed, out = self.edited(data, **new)
+            self.assertEqual((changed, differs(data, out)), (True, places), new)
+
+    def test_the_first_theme_of_a_room(self):
+        data = rooms.drm(theme=None)
+        _, out = self.edited(data, theme="al")
+        old, new = drm.Drm(data), drm.Drm(out)
+        self.assertEqual((len(new) - len(old), new.reloc - old.reloc, new.ptr(self.THEME)), (4, {self.THEME}, len(old)))
+        self.assertEqual(new.body[:self.THEME] + new.body[self.THEME + 4:len(old)], old.body[:self.THEME] + old.body[self.THEME + 4:])
+        self.assertEqual(new.body[-4:], b"al\0\0")
+
+    def test_no_theme_any_more(self):
+        data = rooms.drm()
+        _, out = self.edited(data, theme="")
+        old, new = drm.Drm(data), drm.Drm(out)
+        self.assertEqual((old.reloc - new.reloc, new.unpack("I", self.THEME), len(new)), ({self.THEME}, (0,), len(old)))
+        self.assertEqual(new.cstr(old.ptr(self.THEME)), rooms.THEME, "the text stays")
+
+    def test_a_text_that_something_else_uses(self):
+        for shift in (0, 2):
+            d = drm.Drm(rooms.drm())
+            at = d.ptr(self.THEME)
+            other = rooms.July.effects + 4      # a list that no setting is in
+            d.pack("I", other, at + shift)
+            _, out = self.edited(d.to_bytes(), theme="wc")
+            new = drm.Drm(out)
+            self.assertEqual((new.ptr(other), new.cstr(at), new.ptr(self.THEME)), (at + shift, rooms.THEME, len(d)))
+            self.assertEqual(sorted(new.reloc_order), sorted(d.reloc_order), "a pointer is in the list one time")
+            _, out = self.edited(d.to_bytes(), flags=0)
+            self.assertEqual(len(out), len(d.to_bytes()), "the theme is as before")
+
+    def test_a_longer_and_a_shorter_word(self):
+        _, out = self.edited(rooms.drm(theme="pillar1"), theme="al")
+        self.assertEqual(len(out), len(rooms.drm(theme="pillar1")))
+        _, out = self.edited(rooms.drm(theme="p"), theme="al")
+        self.assertEqual(len(out), len(rooms.drm(theme="p")) + 4)
+
+    def test_the_choice_in_the_box(self):
+        flags = 0x800 | 0x40 | 0x8 | 0x4 | 0x200         # danger, and suspense that the game does not look at
+        self.assertEqual(roomsettings.choose(flags, "Danger", {"Glyph room"}), flags)
+        self.assertEqual(roomsettings.choose(flags, "Calm", {"Glyph room"}), 0x800 | 0x40 | 0x200)
+        self.assertEqual(roomsettings.choose(flags, "Puzzle", {"Forge", "Outdoors"}), 0x800 | 0x40 | 0x20 | 0x100 | 0x2)
+
+    def test_a_piece_that_the_theme_does_not_have(self):
+        everything = roomsettings.GLYPH | roomsettings.FORGE | roomsettings.BATTLE
+        self.assertEqual(roomsettings.missing("uc", everything), ["Ash Village has no glyph piece", "Only Drowned Abbey has a forge piece"])
+        self.assertEqual(roomsettings.missing("sn", everything ^ roomsettings.FORGE), ["Sound Glyph has no battle piece"])
+        self.assertEqual([roomsettings.missing(*a) for a in (("al", 0x100), ("uc", 0x2), ("", everything), ("pillar1", everything))], [[]] * 4)
+
+
+class Lights(unittest.TestCase):
+    """roomsettings.apply: the lights, and the groups of the objects."""
+    NEW = [[4096, 0, 0, 7, 70, 700], [0, 4096, 0, 11, 110, 1100], [0, 0, 4096, 13, 130, 1300]]
+    RAZIEL, LISTS = {"material": 0x180, "spectral": 0x184}, {"material": 0x04, "spectral": 0x54}
+
+    def test_what_the_editor_reads(self):
+        s = settings_of(rooms.drm(more=[(9, "test7,1", (0, 0, 500)), (10, "test2,9", (0, 0, 900)), (11, "test1,3", (0, 0, 1300))]))
+        self.assertEqual(s["doorways"], ["test2", "test7"], "each one time, and not the room itself")
+        self.assertEqual(s["objects"], {str(i[2]): list(rooms.LIGHT_GROUPS.get(i[2], (0, 0))) for i in rooms.INTROS})
+        self.assertEqual((s["theme"], s["flags"], s["game_light"]), (rooms.THEME, rooms.FLAGS, None))
+
+    def test_a_light_changes_in_place(self):
+        data = rooms.drm()
+        d = drm.Drm(data)
+        for realm in scene.REALMS:
+            first = d.ptr(d.ptr(self.LISTS[realm]) + 8)
+            last = len(rooms.LIGHTS[realm]) - 1
+            for at, change in ((d.ptr(self.RAZIEL[realm]), lambda s: s["raziel"][realm].__setitem__(1, self.NEW[1])),
+                               (first + 64 * last, lambda s: s["groups"][realm][last].__setitem__(1, self.NEW[1]))):
+                changed, out = edited(data, change)
+                # a row of the first matrix, and a column of the second one
+                its = {at + 6 + k for k in range(6)} | {at + 32 + 6 * c + 2 + k for c in range(3) for k in range(2)}
+                self.assertTrue(changed and differs(data, out) and set(differs(data, out)) <= its)
+
+    def test_the_group_of_an_object(self):
+        data = rooms.drm()
+        intro = {i.UniqueID: i.offset for i in level.parse_level(data).terrain.intros}
+        for uid, numbers, places in ((77, [0, 0], [0x1E]), (78, [0, 0], [0x40]), (79, [1, 255], [0x1E, 0x40])):
+            changed, out = edited(data, lambda s: s["objects"].update({str(uid): numbers}))
+            self.assertEqual((changed, differs(data, out)), (True, [intro[uid] + k for k in places]))
+
+    def test_the_first_light_of_raziel(self):
+        data = rooms.drm(**rooms.BARE)
+        for realm in scene.REALMS:
+            _, out = edited(data, lambda s: s["raziel"].update({realm: self.NEW}))
+            old, new, field = drm.Drm(data), drm.Drm(out), self.RAZIEL[realm]
+            self.assertEqual((len(new) - len(old), new.reloc - old.reloc, new.ptr(field)), (64, {field}, len(old)))
+            self.assertEqual(new.body[:field] + new.body[field + 4:len(old)], old.body[:field] + old.body[field + 4:])
+            _, back = edited(out, lambda s: s["raziel"].update({realm: None}))
+            self.assertFalse(drm.Drm(back).is_ptr(field))
+
+    def test_a_group_more(self):
+        for lights, more in ((rooms.LIGHTS, 0), (dict.fromkeys(scene.REALMS), 12)):     # 12: a room without a list gets its head too
+            data = rooms.drm(lights=lights)
+            for realm in scene.REALMS:
+                _, out = edited(data, lambda s: s["groups"][realm].append(self.NEW))
+                old, new, count = drm.Drm(data), drm.Drm(out), len(lights[realm] or ()) + 1
+                self.assertEqual(len(new) - len(old), 64 * count + more)
+                head = new.ptr(self.LISTS[realm])
+                self.assertEqual(new.ptr(head + 8), len(old) + more)
+                same = [i for i in range(len(old)) if old.body[i] != new.body[i]]
+                self.assertTrue(set(same) <= {*range(head + 4, head + 12), *range(self.LISTS[realm], self.LISTS[realm] + 4)}, same)
+
+    def test_a_longer_list_does_not_grow_over_its_neighbour(self):
+        """Also when no pointer leads to what is behind it."""
+        d = drm.Drm(rooms.drm())
+        behind = d.ptr(d.ptr(0x04) + 8) + 64 * 2
+        d.set_ptr(self.RAZIEL["material"], None)            # his light is the next thing in the file
+        _, out = edited(d.to_bytes(), lambda s: s["groups"]["material"].append(self.NEW))
+        self.assertEqual(drm.Drm(out).body[behind:behind + 64], d.body[behind:behind + 64])
+
+    def test_the_first_spectral_groups(self):
+        """Until now the objects took the material groups there. One that is not in the settings, a new copy, still gets the same light."""
+        def change(s):
+            s["groups"]["spectral"] = s["groups"]["material"] + [self.NEW]
+            s["objects"] = {"78": [0, 2]}
+        at = level.parse_level(rooms.drm(**rooms.BARE))
+        want = settings_of(rooms.drm(**rooms.BARE))
+        change(want)
+        roomsettings.apply(at, want)
+        got = settings_of(at.drm.to_bytes())["objects"]
+        self.assertEqual((got["77"], got["78"], got["79"]), ([1, 1], [0, 2], [0, 0]))
+
+    def test_only_what_is_in_the_file(self):
+        at = level.parse_level(rooms.drm())
+        roomsettings.apply(at, {"raziel": {"spectral": self.NEW}})
+        got, old = settings_of(at.drm.to_bytes()), settings_of(rooms.drm())
+        self.assertEqual(got.pop("raziel"), {"material": old.pop("raziel")["material"], "spectral": self.NEW})
+        self.assertEqual(got, old)
+
+    def test_a_light_that_something_else_uses(self):
+        d = drm.Drm(rooms.drm())
+        at = d.ptr(self.RAZIEL["material"])
+        d.pack("I", self.RAZIEL["spectral"], at)
+        _, out = edited(d.to_bytes(), lambda s: s["raziel"].update(material=self.NEW))
+        self.assertEqual((drm.Drm(out).ptr(self.RAZIEL["spectral"]), drm.Drm(out).ptr(self.RAZIEL["material"])), (at, len(d)))
+
+    def test_a_group_stays(self):
+        at = level.parse_level(rooms.drm())
+        with self.assertRaisesRegex(ValueError, "scripts"):
+            roomsettings.apply(at, {"groups": {"material": [self.NEW]}})
+
+    def test_the_light_of_the_game(self):
+        """It is in the program: three lamps of one grey, with zeros behind them."""
+        group = struct.pack("<9h14x9h14x", *[n for lamp in self.NEW for n in lamp[:3]], *[77] * 9)
+        noise = bytes(range(1, 65)) + bytes(64) + struct.pack("<9h14x", *[5] * 9)
+        want = [[*lamp[:3], 77, 77, 77] for lamp in self.NEW]
+        for program, found in ((noise + group + noise, want), (group, want), (noise, None), (b"", None), (noise + b"\1\1" + group, None)):
+            self.assertEqual(roomsettings.game_light(program), found)
+
+    def test_the_directions_in_the_program(self):
+        """The longest run of lengths of one: a shorter one and a single direction are something else."""
+        turns = np.linspace(0, 6, 150)
+        table = np.stack([np.cos(turns), np.sin(turns) * 0.6, np.sin(turns) * 0.8], 1)
+        rows = lambda some: np.concatenate([np.rint(some * 4096), np.zeros((len(some), 1))], 1).astype("<i2").tobytes()      # noqa: E731
+        noise = bytes(range(40)) + rows(table[:50]) + bytes(16)
+        for before in (b"", b"1234", noise, noise + b"1234"):
+            got = characters.directions(before + rows(table) + noise)
+            self.assertEqual(len(got), 150)
+            self.assertLess(np.abs(got - table).max(), 2e-4)
+        for program in (b"", b"123", noise, rooms.program()):
+            self.assertIsNone(characters.directions(program))
+
+    def test_the_program_on_a_disc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "game.bin")
+            for program, found in ((rooms.program(), [list(lamp) for lamp in rooms.GAME_LIGHT]), (b"another file" * 9, None), (b"", None)):
+                with open(path, "wb") as f:
+                    f.write(image({"test1": rooms.drm()}, program=program))
+                read = disc.CdImage(path).program()
+                self.assertEqual((read, roomsettings.game_light(read)), (program if found else b"", found))
+
+    def test_an_object_of_another_room(self):
+        """The number of its group belongs to its own room. A copy of an object of this room keeps the number."""
+        bell = rooms.drm("test2", intros=[("bell", 1, 77, (0, 0, 0), 0, (0, 0, 0), 0)])
+        self.assertEqual(settings_of(bell)["objects"], {"77": [1, 0]})
+        other = level.parse_level(bell)
+        other.drm.body[other.terrain.intros[0].offset + 0x40] = 3
+        own, rows = level.parse_level(rooms.drm()), []
+        for i in own.terrain.intros:
+            rows += intros.arrow_obj("intro_%d_%s" % (i.UniqueID, i.name), i.position, i.rotation[2])
+        rows += intros.arrow_obj("intro_new_bell", (5, 5, 5), 0) + intros.arrow_obj("intro_77_lamp.001", (6, 6, 6), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "intros.obj")
+            with open(path, "w") as f:
+                f.write("\n".join(rows))
+            out, _, _ = intros.apply_intros(rooms.drm(), path, 0.01, [other])
+        got = settings_of(out)["objects"]               # 81: the bell. 82: the copy
+        self.assertEqual((got["81"], got["82"], got["77"]), ([0, 0], [1, 0], [1, 0]))
+
+
+class OldFaults(unittest.TestCase):
+    """levelpatch.py: some rooms of the game have faults of their own. Only a new one stops a save."""
+    LIFT, FLOOR = 1, 0          # trees
+
+    def damaged(self, data, tree, by=1):
+        """The room with a box of one leaf that does not have its vertices any more. `by`: 1 for the material realm, 2 for both."""
+        d = drm.Drm(data)
+        for box in (0x10, 0x1C)[:by]:
+            d.pack("6h", level.parse_level(data).terrain.trees[tree].leaves[0].offset + box, 9, 9, 9, 9, 9, 9)
+        return d.to_bytes()
+
+    def patch(self, data, *args, **new):
+        """levelpatch.py with other settings for the room: (exit code, what it wrote or None, what it said)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            old, out, room = (os.path.join(tmp, n) for n in ("old.drm", "new.drm", "room.json"))
+            with open(old, "wb") as f:
+                f.write(data)
+            with open(room, "w") as f:
+                json.dump(new, f)
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                code = levelpatch.main(["--drm", old, "-o", out, "--room", room, *args])
+            if not os.path.exists(out):
+                return code, None, said.getvalue()
+            with open(out, "rb") as f:
+                return code, f.read(), said.getvalue()
+
+    def test_an_old_fault_does_not_stop_a_save(self):
+        for by in (1, 2):
+            code, out, said = self.patch(self.damaged(rooms.drm(), self.LIFT, by), theme="wc")
+            self.assertEqual((code, settings_of(out)["theme"]), (0, "wc"))
+            self.assertEqual(said.count("the room had this fault before: tree 1: 1 "), by, said)
+            self.assertNotIn("CHECK FAILED", said)
+
+    def test_a_room_without_faults(self):
+        code, _, said = self.patch(rooms.drm(), theme="wc")
+        self.assertEqual((code, "fault" in said), (0, False))
+
+    def test_a_new_fault_stops_it(self):
+        """The same kind in another tree or in the other realm is a new one, and so is a larger number."""
+        good, lift = rooms.drm(), self.damaged(rooms.drm(), self.LIFT)
+        for old, new in ((good, lift), (lift, self.damaged(lift, self.FLOOR)), (lift, self.damaged(rooms.drm(), self.LIFT, 2))):
+            with patch.object(levelpatch.edit.LevelEditor, "build", lambda ed, new=new: new):
+                code, out, said = self.patch(old)
+            self.assertEqual((code, out, said.count("CHECK FAILED")), (1, None, 1), said)
+
+    def test_worse_and_better(self):
+        old, box = {("box", 0): (2, "two"), ("sphere", 0): (4.5, "a miss")}, ("box", 0)
+        for new, want in ((old, []), ({box: (1, "one")}, []), ({box: (3, "three")}, ["three"]), ({("sphere", 0): (4.6, "more")}, ["more"]),
+                          ({("box", 1): (1, "another tree")}, ["another tree"]), ({}, [])):
+            self.assertEqual(levelpatch.new_faults(old, new), want)
+
+    def test_new_geometry_gets_no_old_faults(self):
+        """The trees of its faces are made again, so each fault is a new one."""
+        for data, want in ((rooms.drm(), 0), (self.damaged(rooms.drm(), self.LIFT), 1)):
+            with contextlib.redirect_stdout(io.StringIO()):
+                _, bad, _ = bspbuild.check(data, 1, "test")
+            self.assertEqual(sum("leaf boxes" in b for b in bad), want, bad)
+
+
+class Daylight(unittest.TestCase):
+    OUTDOORS = 0x2
+
+    def test_the_phases(self):
+        names = {h * 60 + m: daylight.PHASES[daylight.phase(h * 60 + m)] for h, m in
+                 ((0, 0), (6, 0), (6, 1), (6, 59), (7, 0), (17, 59), (18, 0), (18, 59), (19, 0), (24, 0))}
+        self.assertEqual(list(names.values()), ["Night", "Night", "Dawn", "Dawn", "Day", "Day", "Dusk", "Dusk", "Night", "Night"])
+        self.assertEqual([daylight.phases(6 * 60 + m) for m in (0, 15, 30, 45)], [(0, 0, 0), (0, 1, 2048), (1, 2, 0), (1, 2, 2048)])
+        self.assertEqual([daylight.phases(18 * 60 + m) for m in (0, 30, 45)], [(2, 3, 0), (3, 0, 0), (3, 0, 2048)])
+
+    def test_the_light_of_a_room(self):
+        room = read(flags=self.OUTDOORS)
+        stored = np.array([[c & 0xF8 for c in colour] for colour in rooms.COLOURS])[room.vertex[:9]]
+        for minute, phase in ((0, 0), (6 * 60 + 30, 1), (12 * 60, 2), (18 * 60 + 30, 3)):
+            want = stored * np.array(rooms.DAY_LIGHT[phase]) // 4096
+            self.assertEqual(daylight.colours(room, "material", minute)[:9].tolist(), want.tolist(), minute)
+            self.assertEqual(daylight.background(room, "material", minute),
+                             rooms.BACKGROUND if phase == 2 else rooms.DAY_BACKGROUND[phase])
+        self.assertEqual(daylight.background(room, "material", 6 * 60 + 15), (110, 115, 110))
+        self.assertTrue((daylight.colours(room, "spectral", 0) == room.colours["spectral"]).all())
+        self.assertEqual(daylight.background(room, "spectral", 0), rooms.SPECTRAL_BACKGROUND)
+
+    def test_a_room_that_does_not_follow_the_clock(self):
+        room = read()
+        self.assertFalse(daylight.follows(room) or daylight.changes(room))
+        self.assertIs(daylight.colours(room, "material", 0), room.colours["material"])
+        self.assertEqual(daylight.background(room, "material", 0), rooms.BACKGROUND)
+        self.assertTrue(daylight.follows(read(name="Train6")), "it is open to the sky")
+        self.assertTrue(daylight.changes(read(flags=self.OUTDOORS)) and not daylight.changes(read(flags=self.OUTDOORS), "spectral"))
+
+    def test_sunbeams(self):
+        (first, count, number, offset), *others = rooms.TREES
+        room = read(trees=[(first, 1, number, offset, 0x40 | 0x1), *others])        # one face of the floor: 0, 1 and 2
+        self.assertEqual(sorted(set(room.vertex[room.beams])), [0, 1, 2])
+        for realm in scene.REALMS:
+            self.assertTrue(daylight.changes(room, realm))
+            full = room.full[realm].astype(int)
+            for minute, sun in ((0, 0), (6 * 60 + 30, 2048), (12 * 60, 4096)):
+                got = daylight.colours(room, realm, minute)
+                self.assertEqual(got[room.beams].tolist(), (full * sun // 4096)[room.beams].tolist(), (realm, minute))
+                self.assertEqual(got[~room.beams].tolist(), room.colours[realm][~room.beams].tolist())
+        self.assertEqual(full[0].tolist(), [248, 0, 248])
+
+
 class OldLayouts(unittest.TestCase):
     def test_the_same_room_in_each_build(self):
         want = read()
@@ -513,7 +914,7 @@ class Damage(unittest.TestCase):
             with self.subTest(build):
                 self.assertGreater(self.damage(rooms.drm(build=build, sound=build in ("may", "july")), times), times // 6)
         # each reader has met a damaged room, and the rest of that room was still there
-        self.assertLessEqual({"path", "event", "sounds", "plan markers", "effects", "camera keys", "trigger lists", "face"}, self.met)
+        self.assertLessEqual({"path", "event", "sounds", "plan markers", "effects", "camera keys", "trigger lists", "face", "lights", "music"}, self.met)
 
     def test_any_damage_is_a_character_error_or_a_character(self):
         bad, broken = 0, 0
@@ -1966,7 +2367,7 @@ class Portrait(unittest.TestCase):
 JULY_14 = (1999, 7, 14)
 
 
-def image(units, date=JULY_14):
+def image(units, date=JULY_14, program=b""):
     """A disc whose BIGFILE.DAT has a directory for each unit, with these levels, and was made on this date."""
     big = bytearray(struct.pack("<i", 2) + struct.pack("<hhi", 0, 0, 0) + struct.pack("<hhi", 1, len(units), 0))
     root, sub = len(big), len(big) + 4
@@ -1977,7 +2378,7 @@ def image(units, date=JULY_14):
     for unit, data in units.items():
         big += struct.pack("<iiiI", disc.hash_name(disc.level_path(unit)), len(data), pos, 0)
         pos += len(data)
-    return volume(bytes(big + b"".join(units.values())), date)
+    return volume(bytes(big + b"".join(units.values())), date, program)
 
 
 def flat_file(files, entry, hash):
@@ -1994,19 +2395,20 @@ def flat_image(files, date=(1999, 2, 4)):
     return volume(flat_file(files, 24, archives.february_hash), date)
 
 
-def volume(big, date):
-    """A disc image, 2048 bytes for each sector, whose only file is BIGFILE.DAT."""
+def volume(big, date, program=b""):
+    """A disc image, 2048 bytes for each sector, with BIGFILE.DAT and a program."""
     def record(name, lba, size, flags):
         n = 33 + len(name) + (33 + len(name)) % 2
         year, month, day = date
         return (struct.pack("<BBIIIIBBB4xBBBHHB", n, 0, lba, 0, size, 0, year - 1900, month, day, flags, 0, 0, 1, 0, len(name)) +
                 name).ljust(n, b"\0")
-    folder = record(b"BIGFILE.DAT;1", 18, len(big), 0)
+    big = big.ljust((len(big) + 2047) // 2048 * 2048, b"\0")
+    folder = record(b"BIGFILE.DAT;1", 18, len(big), 0) + record(b"GAME.EXE;1", 18 + len(big) // 2048, len(program), 0)
     head = bytearray(2048)
     head[0:6] = b"\1CD001"
     top = record(b"\0", 17, 2048, 2)
     head[156:156 + len(top)] = top
-    return bytes(16 * 2048) + bytes(head) + folder.ljust(2048, b"\0") + big
+    return bytes(16 * 2048) + bytes(head) + folder.ljust(2048, b"\0") + big + program.ljust((len(program) + 2047) // 2048 * 2048, b"\0")
 
 
 if __name__ == "__main__":

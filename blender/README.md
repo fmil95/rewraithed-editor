@@ -114,6 +114,17 @@ A paler frame, like *Marked floor* or *Marked strip*, has the mark of a wall or 
 *object 4584 (not found)* in a script is no error of the viewer: the game's own script names something that is not in
 the room.
 
+**See a room's music and light, at any time of the day.** For example, open `cliff1` and look at **Music and Light**:
+
+* The first box has the room's music, its mood, and the flags that choose a piece of it. If scripts change the
+  music, their events are there too: click one to select it.
+* Tick **Time of Day** and drag **Hour**. The room and its background change as you drag, with all neighbours that
+  you have loaded. The game does this only when it starts with `-uncut`, and only in rooms that are open to the sky.
+  The others say so. Far walls do not fade into the background here, as they do in the game.
+* **Lights** has the three lamps that shine on Raziel, and those for each group of objects. *From south, 45° up* is
+  where a lamp stands. South is down when you look **From Above**. The walls have their own light, in their colours.
+* **Edit This Room** opens the room in the level editor.
+
 **See the whole map.** Press **Map** in the bar, or **Whole Map** in **Maps**. The rooms appear area by area,
 about 400 in 10 seconds, and you can look around meanwhile. **Esc** stops that, and **Load the Rest** goes on.
 For one area, open it in **Maps** and press **Show Area**.
@@ -217,6 +228,28 @@ and the `objects`. **Material / Spectral** switches the terrain. If the textures
 * An object from another unit keeps its behaviour, but has no patrol route.
 * **Snapping** holds objects to a grid or a surface. **Drop to floor** puts them on the ground.
 
+**Music**
+* **Theme** is the music of the room. With **None** the music of the room before goes on: the game has no silence.
+* **Mood** is how it starts. Enemies and scripts can still change it.
+* **Pieces** are special parts of a theme, like the one for a glyph room. The box says when the theme lacks one.
+* **Outdoors** does more than music: the sun burns vampires there. With `-uncut` the light also follows the clock.
+* A game with `-uncut` has its own version of some Retail rooms, and plays that one. The editor warns you when you
+  open or save such a room.
+
+**Lights**
+* **Light of** chooses Raziel or a group of objects, in the realm that you see. Each light has three lamps.
+* The ball shows where a lamp stands, seen from above. Drag it, or change the height below it. Below 0 the lamp
+  shines from below. A black lamp is off.
+* **Show Light** shows the objects in grey and Raziel at the 3D cursor, in the light of that realm. Move the cursor
+  with **Shift+right-click**. This Raziel is only a preview: he is never saved.
+* **Own Light** gives Raziel a light of his own where he has none. **Add Group** makes a new group for objects.
+  Both start as a copy, so nothing looks different at first.
+* Select an object to change its group. Save a new object first, because it gets its number then.
+* Groups cannot be removed: scripts can use their numbers.
+* **Copy Raziel's Light...** gives his light to rooms behind the doorways. It writes their files at once, and undo
+  does not take that back. Your other changes of those rooms stay.
+* The ground gives light too: Raziel and the monsters are darker on dark ground. Paint its vertex colours for that.
+
 **Rules that keep the level loading**
 * Do not rename or join objects in the `material` and `spectral` collections.
 * Do not leave holes in walls or floors. The game can crash there.
@@ -224,8 +257,8 @@ and the `objects`. **Material / Spectral** switches the terrain. If the textures
 
 ### 3. Play it
 
-* **Save** checks the unit and puts it into the game. It does not write a unit that fails a check.
-  **Show log** has the details.
+* **Save** checks the unit and puts it into the game. It does not write a unit with a new fault. Some units of the
+  game have small faults of their own: those stay as they are. **Show log** has the details.
 * **Save As...** writes the level file somewhere else, and leaves the game as it is.
 * **Play this unit** starts the game there. The unit needs Raziel's start. If it has none, add one from
   the library.
