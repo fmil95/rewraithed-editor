@@ -87,7 +87,7 @@ def find(body):
 class Source:
     """A level for level.parse_level, and where it comes from."""
     data: bytes
-    signals: signals.Table = signals.JULY
+    signals: "signals.Table" = signals.JULY        # as text: before Python 3.14 the name is already the value here
     lists: tuple = ()           # (offset, structs, July's size, offset in the file, Struct)
 
     def origin(self, offset):
