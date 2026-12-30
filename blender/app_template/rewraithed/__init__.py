@@ -1,14 +1,14 @@
 """Rewraithed Editor: the application template its Blender starts with.
 
-rewraithed-editor.exe (next to the game) runs editor/blender/blender.exe
+The button "Open Rewraithed Editor" of the game's launcher runs an official Blender
 with --app-template rewraithed. Blender keeps its whole interface.
 
-This template turns on the level editor and the viewer. They are in the portable
-Blender's own add-ons, so there is nothing to install. It shows the splash
+This template turns on the level editor and the viewer. The launcher gives Blender
+their folder in BLENDER_SYSTEM_SCRIPTS, so there is nothing to install. It shows the splash
 (splash.png here), and starts in the viewer's own workspace, "Viewer". In the
 other workspaces, each new or loaded file opens with the 3D view's sidebar on
-the Rewraithed tab. The add-ons find the game folder and their tools from where
-the editor is (rewraithed_editor._bundle_dir).
+the Rewraithed tab. The launcher gives the game folder too, in REWRAITHED_GAME, and
+the add-ons find their tools next to their own folder.
 """
 
 import addon_utils

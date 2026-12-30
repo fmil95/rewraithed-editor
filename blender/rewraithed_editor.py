@@ -72,15 +72,6 @@ def _prefs():
     return addon.preferences if addon else None
 
 
-def _bundle_dir():
-    """The editor's folder when it runs as Rewraithed Editor, the port's own
-    build of Blender: <game folder>/editor/blender/blender.exe, with
-    editor/rewraithed-editor.txt; else "". Its game folder and tools are
-    then found without the preferences."""
-    d = os.path.dirname(os.path.dirname(os.path.abspath(bpy.app.binary_path)))
-    return d if os.path.isfile(os.path.join(d, "rewraithed-editor.txt")) else ""
-
-
 def _setting(name, viewers):
     """A folder from this add-on's settings, or if it is empty from the viewer's."""
     viewer = bpy.context.preferences.addons.get("rewraithed_viewer")
@@ -91,7 +82,8 @@ def _setting(name, viewers):
 
 
 def _game_dir():
-    return _setting("game_dir", "game_dir") or (os.path.dirname(_bundle_dir()) if _bundle_dir() else "")
+    """This add-on's setting, the viewer's, or REWRAITHED_GAME, which the game's launcher sets."""
+    return _setting("game_dir", "game_dir") or os.environ.get("REWRAITHED_GAME", "")
 
 
 # The games' discs next to the exes, as the launcher's Game Version uses them:
@@ -166,17 +158,21 @@ def _is_appimage(path):
 
 
 def _game_command():
-    """The start of the command that plays the game."""
+    """The start of the command that plays the game. On a Mac the games are inside Rewraithed.app, and its launcher
+    gives their folder in REWRAITHED_PROGRAMS."""
+    programs = os.environ.get("REWRAITHED_PROGRAMS")
+    if programs:
+        return [os.path.join(programs, os.path.splitext(_game_exe())[0])]
     app = _appimage()
     return [app, "--game", os.path.splitext(_game_exe())[0]] if app else [os.path.join(_game_dir(), _game_exe())]
 
 
 def _tools_dir():
     """The leveldump folder: of the Rewraithed Editor Folder in the settings (or of one just above or below it),
-    of Rewraithed Editor, or next to this add-on in the repository."""
+    or next to this add-on's folder, as in the repository and in Rewraithed Editor."""
     chosen = _setting("tools_dir", "library_dir")
     near = [chosen, os.path.dirname(os.path.normpath(chosen)), os.path.join(chosen, "editor")] if chosen else []
-    for root in near + [_bundle_dir(), os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]:
+    for root in near + [os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]:
         here = os.path.join(root, "leveldump") if root else ""
         if here and os.path.isfile(os.path.join(here, "levelpatch.py")):
             return here

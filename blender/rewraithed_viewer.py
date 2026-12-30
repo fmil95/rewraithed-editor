@@ -128,12 +128,6 @@ def _prefs():
     return addon.preferences if addon else None
 
 
-def _bundle_dir():
-    """The editor's folder in Rewraithed Editor (see rewraithed_editor.py), else ""."""
-    d = os.path.dirname(os.path.dirname(os.path.abspath(bpy.app.binary_path)))
-    return d if os.path.isfile(os.path.join(d, "rewraithed-editor.txt")) else ""
-
-
 def _setting(name, editors):
     """A folder from this add-on's settings, or if it is empty from the level editor's."""
     editor = bpy.context.preferences.addons.get("rewraithed_editor")
@@ -148,7 +142,7 @@ def _library(name):
     chosen = _setting("library_dir", "tools_dir")
     near = [chosen, os.path.dirname(os.path.normpath(chosen)), os.path.join(chosen, "editor")] if chosen else []
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for root in near + [_bundle_dir(), here]:
+    for root in near + [here]:
         if root and os.path.isfile(os.path.join(root, "viewer", "scene.py")):
             _load_library(os.path.abspath(root))
             return importlib.import_module("viewer." + name)
@@ -178,9 +172,8 @@ def _load_library(root):
 
 
 def _game_dir():
-    """This add-on's setting, the level editor's, the folder that Rewraithed Editor is in, or REWRAITHED_GAME."""
-    return _setting("game_dir", "game_dir") or \
-        (os.path.dirname(_bundle_dir()) if _bundle_dir() else os.environ.get("REWRAITHED_GAME", ""))
+    """This add-on's setting, the level editor's, or REWRAITHED_GAME, which the game's launcher sets."""
+    return _setting("game_dir", "game_dir") or os.environ.get("REWRAITHED_GAME", "")
 
 
 class ViewError(Exception):

@@ -183,6 +183,24 @@ def test_the_july_disc_in_any_folder():
     assert "disc" in editor._setup_problem(), editor._setup_problem()
 
 
+def test_the_launcher_gives_the_folders():
+    root, own = game("given", disc="july"), game("chosen", "rewraithed.exe", disc="july")
+    programs = os.path.join(TMP.name, "Rewraithed.app")
+    os.mkdir(programs)
+    open(os.path.join(programs, "rewraithed"), "w").close()
+    settings("", EDITOR)
+    with patch.dict(os.environ, REWRAITHED_GAME=root):
+        assert (viewer._game_dir(), editor._game_dir()) == (root, root)
+        assert "rewraithed.exe" in editor._setup_problem(), editor._setup_problem()
+        with patch.dict(os.environ, REWRAITHED_PROGRAMS=programs), patch.object(editor.subprocess, "Popen") as started:     # a Mac
+            assert editor._setup_problem() is None, editor._setup_problem()
+            bpy.ops.rewraithed.launch()
+            assert started.call_args.args[0][0] == os.path.join(programs, "rewraithed"), started.call_args
+            assert started.call_args.kwargs["cwd"] == root, started.call_args
+        settings(own, EDITOR)
+        assert (viewer._game_dir(), editor._game_dir()) == (own, own)       # the user's own setting comes first
+
+
 def index(root, *folder):
     """What the launcher leaves in a folder that is ready to edit."""
     os.makedirs(os.path.join(root, *folder), exist_ok=True)
