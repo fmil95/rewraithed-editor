@@ -210,11 +210,12 @@ def crm():
 
 def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=(), intros=INTROS, build="july",
         move=(0, 0, 0), vertices=None, faces=FACES, textures=TEXTURES, short=0, events=EVENTS, paths=PATHS, sound=False,
-        objects=(), trees=TREES, morph=MORPH, theme=THEME, flags=FLAGS, raziel=RAZIEL_LIGHT, lights=LIGHTS):
+        objects=(), trees=TREES, morph=MORPH, theme=THEME, flags=FLAGS, raziel=RAZIEL_LIGHT, lights=LIGHTS,
+        number=UNIT, effects=EFFECTS):
     """The room's level file. `at`: how far its doorway is moved. `more`: doorways
     without trigger faces, (door, to, at). `move`: how far all of it is moved.
     `short`: bytes that are missing at the end of the Level. `objects`: those that it loads. `raziel`, `lights`: None
-    for a realm that has none."""
+    for a realm that has none. `number`: the room's own. `effects`: the name can be None."""
     b = BUILDS[build]
     f = Image(b.level - short)
     pack = lambda fmt, *v: struct.pack("<" + fmt, *v)       # noqa: E731
@@ -226,7 +227,7 @@ def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=
     if b.block is not None:
         struct.pack_into("<hhhh", f.body, b.block, *BLOCK)
     struct.pack_into("<I", f.body, b.version_at, b.version)
-    struct.pack_into("<i", f.body, b.stream_id, UNIT)
+    struct.pack_into("<i", f.body, b.stream_id, number)
     for field in (0x2C, 0x3C, 0x40) if b.terrain > July.terrain else ():
         f.point(terrain + field, terrain)                   # what July's Terrain does not have
 
@@ -287,16 +288,17 @@ def drm(name="test1", door=DOOR, to=OTHER_SIDE, at=(0, 0, 0), record=True, more=
         place = f.add(pack("Ii", 0, uid) + bytes(12) + pack("4hii", *away(p), 0, 0, 0))
         f.point(b.sounds + 4, place)
         f.point(place, f.add(bytes((0xBE, 0xEF, 3, 0))))
-    struct.pack_into("<i", f.body, b.effects, len(EFFECTS))
-    effect = f.add(bytes(0x3C * len(EFFECTS)))
+    struct.pack_into("<i", f.body, b.effects, len(effects))
+    effect = f.add(bytes(0x3C * len(effects)))
     f.point(b.effects + 4, effect)
-    for i, (n, bits, which) in enumerate(EFFECTS):
+    for i, (n, bits, which) in enumerate(effects):
         o = effect + 0x3C * i
         struct.pack_into("<Hhhhhh", f.body, o, bits, 0, 0, 0, 0, 40)
         struct.pack_into("<i", f.body, o + 0x28, len(which))
         # a vertex that moves has its place too, and one that only changes its light has another word
         f.point(o + 0x2C, f.add(b"".join(pack("5h", v, *moved[v], 5) if bits & 8 else pack("2h", v, 5) for v in which)))
-        f.point(o + 0x38, f.add(_name(n)))
+        if n:
+            f.point(o + 0x38, f.add(_name(n)))
     _events(f, b.events, events, pack)
     if not short:
         _settings(f, b, theme, flags, raziel, lights, pack)

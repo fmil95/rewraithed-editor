@@ -4,7 +4,7 @@ A list has a long (its count), two shorts (its number and its flags), the
 signals and an end mark. A signal
 is a word with its kind (bit 31 is the game's own mark), then its data, whose
 length only the kind tells. The prototypes up to May 1999 had 111 kinds. The
-July build has 27 of them, with new numbers. A Table is one such numbering.
+July build has 27 of them, with new numbers, and the E3 demo one more. A Table is one such numbering.
 The names are those of the functions that handle each kind: SIGNAL.c for July,
 the prototypes' own symbols for the others.
 """
@@ -56,7 +56,7 @@ JULY_NAMES = _names("""
     Light group, Camera adjust, Camera mode, Camera, Camera timer, Camera smooth, Camera value, Camera lock,
     Camera unlock, Camera save, Camera restore, Fog near, Fog far, Camera shake, Call signal, End,
     Stop player control, Start player control, Room, Camera path, Screen wipe, Blend start, Screen wipe colour,
-    Set slide angle, Reset slide angle, Set camera tilt, Set camera distance""")
+    Set slide angle, Reset slide angle, Set camera tilt, Set camera distance, Start spline""")
 
 
 _NONE = (34, 35, 36, 37, 40, 41, 59, 60, 62, 63, 85, 95, 96, 103, 107)
@@ -64,7 +64,9 @@ _TWO = (4, 10, 18, 25, 29, 30, 47, 48, 52, 53, 55, 64, 65, 80, 87, 89, 90, 94, 9
 
 FEBRUARY = _old({0: _NONE, 2: _TWO + (67,), 3: (68, 79, 102), 4: (23, 99), 6: (78,)})
 APRIL = _old({0: _NONE + (69, 70), 2: _TWO, 3: (79, 102), 4: (23, 99), 6: (78,)})
-JULY = Table(tuple(units.SIGNAL_LENGTH), units.SIGNAL_END, units.SIGNAL_STREAM, JULY_NAMES)
+# The last one is only in the E3 demo, whose levels have July's version word. The game of July has no such number. It does what
+# "Start spline" of February does: a floor switch starts the parts of that floor on their path down a shaft
+JULY = Table(tuple(units.SIGNAL_LENGTH) + (1,), units.SIGNAL_END, units.SIGNAL_STREAM, JULY_NAMES)
 
 
 def read(d, at, table):

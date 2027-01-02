@@ -679,6 +679,23 @@ def test_the_events_that_change_the_music():
         event.script = was
 
 
+def test_the_e3_demo_as_a_version():
+    """It is the first in the list, and never the choice of a new scene."""
+    sources = addon._library("sources")
+    known, builds = dict(addon._ITEMS), sources.builds
+    try:
+        for names, zero in ((["e3", "remaster"], "remaster"), (["e3", "1999-02-04", "retail", "remaster"], "retail")):
+            sources.builds = lambda *_, names=names: names
+            addon._ITEMS.clear()
+            items = addon._build_items(view, None)
+            assert [i[0] for i in items] == names and next(i[0] for i in items if i[3] == 0) == zero, items
+            assert items[0] == ("e3", "E3 Demo", "", 5), items[0]       # as in a saved file
+    finally:
+        sources.builds = builds
+        addon._ITEMS.clear()
+        addon._ITEMS.update(known)
+
+
 def test_the_button_needs_the_level_editor():
     assert not bpy.ops.rewr_view.edit.poll() and "add-on" in addon._why_not_edit(view)
 

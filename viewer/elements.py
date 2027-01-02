@@ -44,6 +44,7 @@ OWN_KINDS = {"marker", "campath"}                   # intros that are not object
 # the level's own triggers: their pointer in it, their number for a script (or a word of ours), and their name
 OWN_TRIGGERS = [(at, n, MOMENTS[n]) for at, n in ((0x74, -1), (0xB4, -2), (0xB8, -3), (0xBC, -4), (0xC0, -5))] + \
     [(0xC4, "water in", "Into the water"), (0xC8, "water out", "Out of the water")]
+EFFECT = 0x3C           # size of an effect
 MOVES = 8               # flag of an effect: it moves its vertices. The others change their light
 
 
@@ -353,7 +354,9 @@ def effects(level, places, problems):
 
     def make(at):
         flags, tree = d.unpack("Hh", at)
-        name, count, size = d.cstr(d.ptr(at + 0x38), 16), d.s32(at + 0x28), 10 if flags & MOVES else 4
+        name = d.cstr(d.ptr(at + 0x38), 16) if d.is_ptr(at + 0x38) else ""      # the E3 demo's have none
+        number = 0 if name else (at - d.ptr(0xC)) // EFFECT
+        count, size = d.s32(at + 0x28), 10 if flags & MOVES else 4
         if not 0 <= count <= len(d) // size:
             raise ValueError("%d vertices" % count)
         first, vertices = d.ptr(at + 0x2C), []
@@ -363,12 +366,12 @@ def effects(level, places, problems):
         if more is not None and 0 <= between <= len(d) // 8:        # vertices between two of them
             vertices += [d.s16(more + 8 * i) for i in range(between)]
         if any(not 0 <= v < t.numVertices for v in vertices):
-            raise ValueError("%s names a vertex that is not there" % name)
+            raise ValueError("%s names a vertex that is not there" % (name or "it"))
         offset = t.trees[tree].globalOffset if 0 <= tree < len(t.trees) else (0, 0, 0)
-        return Element("effect", "effect:" + name.lower(), name, at, name.lower(), 0, props={
+        return Element("effect", "effect:" + (name.lower() or str(number)), name or "Effect %d" % number, at, name.lower(), number, props={
             "Changes": "places" if flags & MOVES else "light", "Vertices": len(vertices), "Tables": d.s32(at + 0x1C),
             "Speed": d.s16(at + 0xA), "Reach": d.s16(at + 0x16), "Flags": flags}, **_boxes(places, vertices, offset))
-    return _structs(d, 8, 0x3C, "effects", make, problems)
+    return _structs(d, 8, EFFECT, "effects", make, problems)
 
 
 # --- all of them ----------------------------------------------------------------

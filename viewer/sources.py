@@ -2,6 +2,7 @@
 
 open_build(name, game folder) finds:
 
+    e3                      the levels of the E3 demo, which are loose files of the Remaster. What they lack is the Remaster's
     <yyyy-mm-dd>            a prototype: its disc in proto/ or in a folder there, else its maps that
                             the launcher extracted (proto/<date>/areas/)
     retail                  the US release's disc in disc/
@@ -24,6 +25,7 @@ import re
 import struct
 
 import disc
+from drm import Drm
 
 from . import archives, layouts
 
@@ -99,21 +101,27 @@ def _levels(archive):
             yield unit, layout, struct.unpack_from("<i", head, number_at)[0]
 
 
+def _unit_of(path):
+    """The unit of a level's game path, or None for another file."""
+    unit = os.path.splitext(path.rpartition("\\")[2])[0]
+    return unit if path == disc.level_path(unit) else None
+
+
 def _natural(unit):
     m = re.fullmatch(r"(\D*)(\d*)(.*)", unit)
     return m.group(1), int(m.group(2) or 0), m.group(3)
 
 
 class Build:
-    """One build: `folders` in front of `archive` (archives.py). `loose` has files of units that the
-    archive lacks, {unit: path}, and `pages` the textures of a build without .crm files. `whole`: the
-    archive's units are the build's own too."""
+    """One build: `files`, {game path: file}, in front of `folders` in front of `archive` (archives.py).
+    `loose` has files of units that the archive lacks, {unit: path}, and `pages` the textures of a build
+    without .crm files. `whole`: the archive's units are the build's own too."""
 
-    def __init__(self, name, folders=(), archive=None, loose=None, pages=None, whole=False):
+    def __init__(self, name, folders=(), archive=None, loose=None, pages=None, whole=False, files=None):
         self.name = name
         self.folders = [f for f in folders if os.path.isdir(f)]
-        self.archive, self.loose, self.pages = archive, loose or {}, pages
-        self.whole = whole or not self.folders
+        self.archive, self.loose, self.pages, self.files = archive, loose or {}, pages, files or {}
+        self.whole = whole or not (self.folders or self.files)
         self._units = self._numbers = self._levels = None
 
     def close(self):
@@ -124,7 +132,8 @@ class Build:
     def units(self):
         if self._units is None:
             found = {u for u, _ in self._archive_levels()} if self.whole else set()
-            self._units = sorted(found.union(self.loose, *map(_folder_units, self.folders)), key=_natural)
+            self._units = sorted(found.union(self.loose, filter(None, map(_unit_of, self.files)), *map(_folder_units, self.folders)),
+                                 key=_natural)
         return self._units
 
     def _archive_levels(self):
@@ -144,17 +153,19 @@ class Build:
 
     def unit_name(self, number):
         """The room with this number, or None. A script names a room of another area by its number only.
-        The number is a hash of the name, but not in February: there only the level itself has it."""
+        The number is a hash of the name, but not in February and the E3 demo: there only the level itself has it."""
         if self._numbers is None:
             self._numbers = {n: u for u, n in self._archive_levels()}
-            self._numbers.update((disc.hash_unit(u), u) for u in (self.units() if self.folders else self.loose))
+            if self.files:
+                self._numbers.update((Drm(self.read_unit(u)).s32(layouts.NUMBER), u) for u in self.units())
+            else:
+                self._numbers.update((disc.hash_unit(u), u) for u in (self.units() if self.folders else self.loose))
         return self._numbers.get(number)
 
     def read(self, path, unit=None):
         """The file at a game path (\\kain2\\...). `unit` is whose directory to look in first."""
-        for folder in self.folders:
-            p = _path(folder, path)
-            if os.path.isfile(p):
+        for p in [self.files.get(path.lower())] + [_path(folder, path) for folder in self.folders]:
+            if p and os.path.isfile(p):
                 with open(p, "rb") as f:
                     return f.read()
         if self.archive is not None:
@@ -175,7 +186,7 @@ class Build:
 
     def digest(self, unit):
         """A number for the files of the build's own room, or None if the build lacks it."""
-        if self.folders and unit not in self.units():
+        if (self.folders or self.files) and unit not in self.units():
             return None
         out = hashlib.sha1()
         for ext in ("drm", "crm"):
@@ -274,9 +285,9 @@ def remaster_folder(chosen=""):
     return None
 
 
-def _bonus_units(folder):
-    """{unit: file} of AREA/<area>/BIN/<unit>.PCM: levels that the Remaster has beside its archive."""
-    root, out = os.path.join(folder, "AREA"), {}
+def _bonus_units(folder, name="AREA"):
+    """{unit: file} of <name>/<area>/BIN/<unit>.PCM: levels that the Remaster has beside its archive."""
+    root, out = os.path.join(folder, name), {}
     for area in _folder(root):
         for sub in _folder(os.path.join(root, area)):
             files = os.path.join(root, area, sub)
@@ -284,6 +295,17 @@ def _bonus_units(folder):
                 stem, ext = os.path.splitext(n.lower())
                 if ext == ".pcm" and UNIT.fullmatch(stem):
                     out[stem] = os.path.join(files, n)
+    return out
+
+
+def _e3_files(folder):
+    """{game path: file} of the E3 demo: its levels in AREA_E3, its objects in OBJECT_E3/<object>/<object>.PCM."""
+    out = {disc.level_path(unit): file for unit, file in _bonus_units(folder, "AREA_E3").items()}
+    root = os.path.join(folder, "OBJECT_E3")
+    for name in _folder(root):
+        for n in _folder(os.path.join(root, name)):
+            if n.lower() == name.lower() + ".pcm":
+                out["\\kain2\\object\\%s\\%s.drm" % (name.lower(), name.lower())] = os.path.join(root, name, n)
     return out
 
 
@@ -298,6 +320,8 @@ def places(game, remaster=""):
     protos = {**{d: here("proto", d, "areas") for d in _extracted(game)}, **dict(prototypes(game))}
     out = sorted(protos.items())
     retail, new, lost = _image(here("disc")), remaster_folder(remaster), here("lost")
+    if new and _bonus_units(new, "AREA_E3"):
+        out.insert(0, ("e3", new))
     if retail:
         out.append(("retail", retail))
         if os.path.isfile(here("uncut", "index.txt")):      # the game writes it last
@@ -323,6 +347,8 @@ def open_build(name, game, remaster=""):
     place = have[name]
     if name == "remaster":
         return Build(name, (), archives.open_remaster(place), _bonus_units(place), archives.Pages(place))
+    if name == "e3":
+        return Build(name, (), archives.open_remaster(place), pages=archives.Pages(place), files=_e3_files(place))
     if os.path.isfile(place):
         return Build(name, archive=archives.open_disc(place))
     image = _image(os.path.join(game, "disc")) or _prototypes(game)[0].get(JULY_GAME)

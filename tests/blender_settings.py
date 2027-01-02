@@ -296,6 +296,11 @@ def test_edit_this_room():
     v.build = "uncut"
     bpy.ops.rewr_view.open(unit="test1")
     assert not ask.poll() and "Uncut" in viewer._why_not_edit(v), viewer._why_not_edit(v)
+    subject, viewer._subject = viewer._subject, lambda view: ("e3", *subject(view)[1:])
+    try:
+        assert not ask.poll() and "E3 Demo" in viewer._why_not_edit(v), viewer._why_not_edit(v)
+    finally:
+        viewer._subject = subject
     v.build = "1999-04-14"
     bpy.ops.rewr_view.open(unit="test1")
     try:

@@ -2,7 +2,9 @@
 
 A room's name is its area's code and a number: mrlock2. The names of the areas
 are those of the game's own level select (DEBUG.c), and of the port's launcher
-for the Lost Levels. An area that neither of them has keeps its code.
+for the Lost Levels. The ways of the Tomb of the Seven and of the Sunlight
+Glyph belong to the area that their doorways lead to. The hub, its halls and the
+exit are the E3 demo's own. Any other area keeps its code.
 """
 
 import re
@@ -10,12 +12,17 @@ import re
 OTHER = "Other rooms"       # areas of a single room that have no name
 NAMES = {
     "add": "Tomb of the Seven", "aluka": "Aluka", "boss": "Tomb of the Seven", "cathy": "Silenced Cathedral",
-    "chrono": "Chronoplast", "city": "City", "cliff": "Cliffs", "conectc": "Tomb of the Seven", "fill": "Sunlight Glyph",
-    "fire": "Dark Eden", "forge": "Forges", "htorm": "Sunlight Glyph", "huba": "Hub A", "hubb": "Hub B",
-    "intvaly": "Sunlight Glyph", "lair": "Smokestack", "mrlock": "Morlock", "nighta": "Ash Village", "nightb": "Ash Village",
-    "oracle": "Oracle's Cave", "out": "Skinner", "pillars": "Pillars", "piston": "Sunlight Glyph", "retreat": "Retreat",
-    "skinnr": "Skinner", "stone": "Stone Glyph", "sunrm": "Sunlight Glyph", "tomb": "Tomb of the Seven", "tompil": "Pillars",
-    "tower": "Water Glyph", "train": "Training", "treat": "Retreat", "under": "Underworld", "undrct": "Undercity",
+    "chapel": "Tomb of the Seven", "chrono": "Chronoplast", "city": "City", "cliff": "Cliffs",
+    "conect": "Tomb of the Seven", "conecta": "Tomb of the Seven", "conectb": "Tomb of the Seven",
+    "conectc": "Tomb of the Seven", "conectd": "Tomb of the Seven", "conecte": "Tomb of the Seven", "exit": "E3 Hub",
+    "fill": "Sunlight Glyph", "filtuna": "Sunlight Glyph", "filtunb": "Sunlight Glyph", "fire": "Dark Eden",
+    "forge": "Forges", "gasrm": "Sunlight Glyph", "gastuna": "Sunlight Glyph", "gastunb": "Sunlight Glyph",
+    "hall": "E3 Hub", "htorm": "Sunlight Glyph", "hub": "E3 Hub", "huba": "Hub A", "hubb": "Hub B",
+    "intvaly": "Sunlight Glyph", "lair": "Smokestack", "mrlock": "Morlock", "nighta": "Ash Village",
+    "nightb": "Ash Village", "oracle": "Oracle's Cave", "out": "Skinner", "pillar": "Tomb of the Seven",
+    "pillars": "Pillars", "piston": "Sunlight Glyph", "retreat": "Retreat", "skinnr": "Skinner", "stone": "Stone Glyph",
+    "sunrm": "Sunlight Glyph", "tomb": "Tomb of the Seven", "tompil": "Pillars", "tower": "Water Glyph",
+    "train": "Training", "treat": "Retreat", "under": "Underworld", "undrct": "Undercity",
 }
 
 

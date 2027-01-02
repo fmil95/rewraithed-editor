@@ -82,7 +82,7 @@ PICKED = (1.0, 0.6, 0.1)    # the colour of the selected element
 # build -> its name, and its short name for the bar. The others are prototypes, named by their date. The place in
 # this list is its number in the menu, which a saved file has: a new build goes to the end
 LABELS = {"retail": ("Retail", "Retail"), "mods": ("Your Mods", "Mods"), "lost": ("Lost Levels", "Lost Levels"),
-          "remaster": ("Remaster", "Remaster"), "uncut": ("Uncut", "Uncut")}
+          "remaster": ("Remaster", "Remaster"), "uncut": ("Uncut", "Uncut"), "e3": ("E3 Demo", "E3")}
 EDITOR_VERSIONS = {"retail": "MAIN", "mods": "MAIN", "lost": "LOST"}     # build -> what the level editor calls it
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 VIEWS = {"TOGGLE": "One at a time", "OVERLAY": "Overlay", "SIDE": "Side by side"}
@@ -3323,7 +3323,7 @@ def _why_not_edit(view):
     build = _subject(view)[0]
     if _level_editor() is None:
         return "Turn on the add-on Rewraithed level editor"
-    if build in ("remaster", "uncut"):
+    if build in ("remaster", "uncut", "e3"):
         return "The level editor cannot open the %s version of a room. Choose another version above" % _label(build)
     return ""
 
@@ -3537,8 +3537,8 @@ def _build_items(self, context):
         if not names:
             return _NO_ITEMS
         # The number of an entry is its own: a build that comes or goes does not change the choice.
-        # A new scene has 0: that is retail, or the first one if there is no retail.
-        zero = "retail" if "retail" in names else names[0]
+        # A new scene has 0: that is retail, or the first one if there is no retail. The E3 demo is never alone.
+        zero = "retail" if "retail" in names else next(n for n in names if n != "e3")
         _ITEMS[game] = [(n, _label(n), "", 0 if n == zero else list(LABELS).index(n) if n in LABELS else
                          int(n.replace("-", ""))) for n in names]
     return _ITEMS[game]

@@ -255,6 +255,17 @@ class Elements(unittest.TestCase):
         self.assertEqual((b.box, b.spectral_box), (((50, 0, 0), (100, 50, 80)), ((50, 0, 0), (100, 50, 120))))
         self.assertEqual((a.props["Changes"], b.props["Changes"], a.props["Vertices"]), ("light", "places", 2))
 
+    def test_an_effect_without_a_name_has_its_number(self):
+        _, second = rooms.EFFECTS
+        room = read(effects=((None, 4, (2, 3)), (None, 8, (4, 1)), second))
+        found = [e for e in room.elements if e.kind == "effect"]
+        self.assertEqual([(e.key, e.label, e.name, e.number) for e in found],
+                         [("effect:0", "Effect 0", "", 0), ("effect:1", "Effect 1", "", 1), ("effect:vmotest02", "vmotest02", "vmotest02", 0)])
+        self.assertEqual([e.box for e in found[:2]], [((0, 100, 0), (100, 100, 0)), found[2].box])
+        self.assertEqual(room.problems, [])
+        room = read(effects=((None, 4, (2, 3000)),))
+        self.assertEqual(room.problems, ["effects: number 0: it names a vertex that is not there"])
+
     def test_camera_keys(self):
         a, b = (self.one(read(), k) for k in ("camkey:6", "camkey:6~2"))
         self.assertEqual((a.label, a.place, a.path), ("Camera key 6", (-500, 10, 300), [(-500, 10, 300), (50, 50, 0)]))
@@ -884,6 +895,8 @@ class Signals(unittest.TestCase):
         self.assertEqual(read(1, 0, 0, 7, 15), ([(0, 12)], 20))
         self.assertEqual(read(9, 0, 0, 7, 15), ([(0, 12)], 20))             # an end before the count
         self.assertEqual(read(1, 0, -0x80000000, 7, 15), ([(0, 12)], 20))   # the game's own mark
+        self.assertEqual(read(2, 0, 27, 7, 0, 7, 15), ([(27, 12), (0, 20)], 28))    # only the E3 demo has it
+        self.assertEqual(signals.JULY.names[26:], ("Set camera distance", signals.FEBRUARY.names[7]))
         for bad, why in (((1, 0, 99, 15), "unknown signal 99"), ((1, 0, 0, 7, 8), "no end mark"), ((-1, 0, 15), "-1 signals")):
             with self.assertRaisesRegex(ValueError, why):
                 read(*bad)
@@ -1169,6 +1182,8 @@ class Areas(unittest.TestCase):
         self.assertEqual(areas.groups(self.UNITS), want)
         self.assertEqual(sorted(u for _, codes in want for _, units in codes for u in units), sorted(self.UNITS))   # each one once
         self.assertEqual(areas.groups([]), [])
+        ways = areas.groups(["conecta201", "gasrm201", "hall201", "hub201"])        # named by where they lead, and the E3 demo's own
+        self.assertEqual([name for name, _ in ways], ["E3 Hub", "Sunlight Glyph", "Tomb of the Seven"])
 
     def test_search(self):
         def found(text):
@@ -1245,6 +1260,57 @@ class Remaster(unittest.TestCase):
             self.assertEqual(got, [want(file, page, *c) if file else (0, 0, 0, 0) for c in ((0, 1), (200, 1), (200, 255))], face)
         x, y = room.atlas.places[0]
         self.assertEqual(room.atlas.image[y, x + 1].tolist(), [0, 0, 0, 0])         # the clear texel at 1, 1
+
+
+class E3(unittest.TestCase):
+    """The levels and objects of the demo: loose files beside the Remaster's archive, with numbers that are no hashes."""
+
+    @classmethod
+    def setUpClass(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addClassCleanup(folder.cleanup)
+        self.game, self.steam = Game(os.path.join(folder.name, "game")), Game(os.path.join(folder.name, "common"))
+        files = {disc.level_path(u): rooms.drm(u, door=3) for u in ("test1", "test2")}
+        files.update((characters.path(n), rooms.character(clips=4)) for n in ("hero", "other"))
+        self.steam.file("1", "BIGFILE.DAT", data=flat_file(files, 16, archives.july_hash))
+        for name in rooms.PAGES:
+            self.steam.file("1", name, data=rooms.pages(name))
+
+        def e3(*parts, data=b""):
+            self.steam.file("1", *parts, data=data)
+        e3("AREA_E3", "TEST", "BIN", "TEST1.PCM", data=rooms.drm("test1", door=7, number=-5, objects=("hero", "other", "gone")))
+        e3("AREA_E3", "TEST", "BIN", "TEST30.PCM", data=rooms.drm("test30", door=8, number=-6))
+        e3("OBJECT_E3", "HERO", "HERO.PCM", data=rooms.character(clips=6))
+        e3("OBJECT_E3", "HERO", "NOTES.PCM")
+        self.e3, self.remaster = (sources.open_build(n, self.game.path, self.steam.path) for n in ("e3", "remaster"))
+        self.addClassCleanup(self.e3.close)
+        self.addClassCleanup(self.remaster.close)
+
+    def test_it_is_the_oldest_build(self):
+        self.assertEqual(sources.builds(self.game.path, self.steam.path), ["e3", "remaster"])
+        with tempfile.TemporaryDirectory() as folder:
+            game = Game(folder)
+            game.file("disc", "game.bin", data=image({"test1": rooms.drm("test1")}))
+            game.file("proto", "1999-02-04", "areas", "index.txt")
+            self.assertEqual(sources.builds(game.path, self.steam.path), ["e3", "1999-02-04", "retail", "remaster"])
+
+    def test_its_levels_are_its_own_only(self):
+        self.assertEqual(self.e3.units(), ["test1", "test30"])
+        self.assertEqual([scene.load_room(self.e3, u).portals[0].MSignalID for u in self.e3.units()], [7, 8])
+        self.assertEqual(self.remaster.units(), ["test1", "test2"])
+        self.assertEqual(scene.load_room(self.remaster, "test1").portals[0].MSignalID, 3)
+        self.assertIsNone(self.e3.digest("test2"))              # it would read the archive's
+        self.assertIsNone(self.remaster.digest("test30"))
+        self.assertNotEqual(self.e3.digest("test1"), self.remaster.digest("test1"))
+
+    def test_a_level_has_its_own_number(self):
+        self.assertEqual([self.e3.unit_name(n) for n in (-5, -6)], ["test1", "test30"])
+        self.assertIsNone(self.e3.unit_name(disc.hash_unit("test30")))
+
+    def test_objects_come_from_the_demo_first(self):
+        found = {c.name: (c.clips, c.rooms) for c in characters.find(self.e3) if c}
+        self.assertEqual(found, {"hero": (6, ("test1",)), "other": (4, ("test1",))})
+        self.assertEqual(self.remaster.read(characters.path("hero")), rooms.character(clips=4))
 
 
 def shifted(corners, x=0, y=0, z=0):

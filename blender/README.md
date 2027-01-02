@@ -45,7 +45,7 @@ Rewraithed/
 * The viewer reads the prototype discs directly.
 * The level editor needs one more step for a prototype: press *Load Earlier Areas* in the launcher.
   It makes a folder with the prototype's date beside yours, for its maps and your edits.
-* The viewer finds the Remaster in Steam. Set **Remaster Folder** only if you have it elsewhere.
+* The viewer finds the Remaster in Steam, and in it the levels of the E3 demo. Set **Remaster Folder** only if you have it elsewhere.
 * The level editor needs the game in the Rewraithed Folder: `rewraithed.exe`, or on Linux the Rewraithed AppImage.
   With more than one AppImage, **Play this unit** starts the newest. The viewer does not need the game.
 

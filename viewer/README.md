@@ -20,6 +20,7 @@ python -m viewer compare city9 1999-04-14 1999-07-14 --game C:\Games\Rewraithed
 | a date, like `1999-02-04` | a prototype's disc image in `proto`, or in any folder there. Else the maps that the launcher extracted to `proto/<date>/areas` |
 | `uncut` | `uncut`, which the game writes when it starts with `-uncut`. All other rooms are the disc's |
 | `remaster` | Steam's libraries, or the folder in `REWRAITHED_REMASTER` |
+| `e3` | the levels of the E3 demo, in the same folder of the Remaster. Objects that the demo lacks are the Remaster's |
 | `lost`, `mods` | the folders with these names |
 
 A prototype's date comes from its disc, whatever its folder and image are called. If the disc has none, the library takes it from the name of the folder or image.
